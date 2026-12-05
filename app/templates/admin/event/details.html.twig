@@ -57,14 +57,20 @@
         {% set observation = event.importObservation %}
         {% set import_source = observation.sourceName|default('BezKassira') %}
         {% set import_statuses = {scheduled: 'Запланировано', sold_out: 'Билеты распроданы', cancelled: 'Отменено', postponed: 'Перенесено', review: 'Требует проверки'} %}
-        <details class="alert {{ observation.checkError is defined or observation.issues is defined or observation.status in ['cancelled', 'postponed', 'review'] ? 'alert-warning' : 'alert-secondary' }} mb-3"
-                 {{ observation.checkError is defined or observation.issues is defined or observation.status in ['cancelled', 'postponed', 'review'] ? 'open' : '' }}>
+        {% set import_needs_review = observation.checkError is defined or observation.issues is defined or observation.listingMissingSince is defined or observation.status in ['cancelled', 'postponed', 'review'] %}
+        <details class="alert {{ import_needs_review ? 'alert-warning' : 'alert-secondary' }} mb-3" {{ import_needs_review ? 'open' : '' }}>
             <summary>Данные {{ import_source }} · {{ import_statuses[observation.status] ?? observation.status }} · {{ observation.checkedAt|date('d.m.Y H:i', 'Europe/Minsk') }}</summary>
             <ul class="mb-0 mt-2">
+                {% if observation.listingMissingSince is defined %}
+                    <li>Сеанс отсутствует в официальной афише с {{ observation.listingMissingSince|date('d.m.Y H:i', 'Europe/Minsk') }}. Требуется проверка.</li>
+                {% endif %}
                 {% if observation.checkError is defined %}
                     <li>{{ observation.checkError }} · {{ observation.failedCheckAt|date('d.m.Y H:i', 'Europe/Minsk') }}</li>
                 {% endif %}
                 {% if observation.notice is defined %}<li>{{ observation.notice }}</li>{% endif %}
+                {% if observation.statusUrl is defined and observation.statusUrl matches '#^https://#' %}
+                    <li><a href="{{ observation.statusUrl }}">Подтверждение статуса у источника</a></li>
+                {% endif %}
                 {% for issue in observation.issues ?? [] %}<li>{{ issue }}</li>{% endfor %}
                 {% if observation.startsAt is defined %}
                     <li>{{ import_source == 'CityDog' ? 'Начало по анонсу' : 'Время в разметке' }} — {{ observation.startsAt }}{% if observation.endsAt is defined %} → {{ observation.endsAt }}{% endif %}</li>
@@ -82,7 +88,7 @@
                     <li>{{ import_source == 'CityDog' ? 'Цена по анонсу' : 'Цена в разметке' }} — {{ observation.priceMin }}{% if observation.priceMax is defined %}–{{ observation.priceMax }}{% endif %}</li>
                 {% endif %}
                 {% if observation.displayedPrice is defined %}<li>{{ observation.displayedPrice }}</li>{% endif %}
-                <li><a href="{{ observation.url }}">{{ import_source == 'CityDog' ? 'Подборка CityDog' : 'Карточка BezKassira' }}</a></li>
+                <li><a href="{{ observation.url }}">Анонс у источника</a></li>
                 {% if observation.originalUrl is defined %}
                     <li><a href="{{ observation.originalUrl }}">Пост в Instagram</a></li>
                 {% endif %}

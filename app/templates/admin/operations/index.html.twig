@@ -44,6 +44,77 @@
         </div>
     </div>
 
+    {% if bezKassiraQuality is not null and bezKassiraQuality.total > 0 %}
+        <section class="admin-card mb-3" aria-labelledby="bezkassira-quality">
+            <h2 id="bezkassira-quality" class="h5">Проверка карточек BezKassira</h2>
+            <dl class="admin-monitor-checks mb-0">
+                <dt>С датой, временем и площадкой по карточке источника</dt>
+                <dd>{{ bezKassiraQuality.complete }} из {{ bezKassiraQuality.total }}</dd>
+                <dt>Данные устарели</dt>
+                <dd>{{ bezKassiraQuality.stale }}</dd>
+                <dt>Есть расхождение, изменение или сбой проверки</dt>
+                <dd>{{ bezKassiraQuality.review }}</dd>
+            </dl>
+        </section>
+    {% endif %}
+
+    <section class="admin-card mb-3" aria-labelledby="direct-import">
+        <h2 id="direct-import" class="h5">Прямые афиши</h2>
+        {% if directImportQuality is null %}
+            <p class="text-body-secondary mb-0">Данные мониторинга недоступны.</p>
+        {% elseif directImportQuality is empty %}
+            <p class="text-body-secondary mb-0">Прямые источники ещё не зарегистрированы в мониторинге.</p>
+        {% else %}
+            {% set run_labels = {ok: 'Успешно', partial: 'С ошибками', empty: '0 событий', error: 'Ошибка'} %}
+            {% set run_badges = {ok: 'text-bg-success', partial: 'text-bg-warning', empty: 'text-bg-warning', error: 'text-bg-danger'} %}
+            <p class="text-body-secondary">Проверки старше 30 часов считаются устаревшими. Изменения показаны за последние 24 часа. Исчезнувшие из афиши сеансы учитываются отдельно от подтверждённых отмен.</p>
+            <div class="table-responsive">
+                <table class="table align-middle mb-0" aria-label="Состояние прямого сбора по источникам">
+                    <thead>
+                        <tr>
+                            <th scope="col">Источник</th>
+                            <th scope="col">Последний запуск</th>
+                            <th scope="col">Будущих карточек</th>
+                            <th scope="col">Проверка устарела</th>
+                            <th scope="col">Нет в афише</th>
+                            <th scope="col">На проверку</th>
+                            <th scope="col">Изменено</th>
+                            <th scope="col">Отменено</th>
+                            <th scope="col">Перенесено</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for source in directImportQuality %}
+                            <tr>
+                                <th scope="row">
+                                    <a href="{{ path('admin_source_details', {id: source.id}) }}">{{ source.name }}</a>
+                                    {% if not source.enabled %}<small class="d-block text-body-secondary">Расписание выключено</small>{% endif %}
+                                </th>
+                                <td>
+                                    {% if source.runAt is null %}
+                                        <span class="badge text-bg-secondary">Без запусков</span>
+                                    {% else %}
+                                        <span class="badge {{ run_badges[source.runStatus] ?? 'text-bg-secondary' }}">{{ run_labels[source.runStatus] ?? 'Статус неизвестен' }}</span>
+                                        {% if source.runStale %}<span class="badge text-bg-warning">Давно</span>{% endif %}
+                                        <small class="d-block">{{ _self.timestamp(source.runAt) }}</small>
+                                        {% if source.runSummary %}<small class="d-block text-body-secondary">{{ source.runSummary }}</small>{% endif %}
+                                    {% endif %}
+                                </td>
+                                <td>{{ source.upcoming }}</td>
+                                <td>{{ source.stale }}</td>
+                                <td>{{ source.missing }}</td>
+                                <td>{{ source.review }}</td>
+                                <td>{{ source.changed }}</td>
+                                <td>{{ source.cancelled }}</td>
+                                <td>{{ source.postponed }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% endif %}
+    </section>
+
     <section class="admin-card mb-3" aria-labelledby="server-resources">
         <h2 id="server-resources" class="h5">Ресурсы сервера</h2>
         {% if resources.status == 'ready' %}

@@ -7,49 +7,56 @@ import (
 
 // Event — факты о событии, которые забирает сборщик. Тексты и фото целиком не копируем.
 type Event struct {
-	ExternalID    string // не длиннее 128 символов
-	Slug          string
-	Title         string
-	SourceURL     string
-	TicketURL     string
-	ImageURL      string
-	CategoryAlias string
-	CityHints     []string // кандидаты на название города, по порядку надёжности
-	VenueName     string
-	Address       string
-	StartsAt      time.Time
-	EndsAt        *time.Time
-	PriceMin      *string
-	PriceMax      *string
-	IsFree        bool
-	Observation   *Observation
+	ExternalID       string // не длиннее 128 символов
+	LegacyExternalID string // прежний ключ того же сеанса, если источник теперь даёт постоянный ID
+	Slug             string
+	Title            string
+	SourceURL        string
+	TicketURL        string
+	TicketUnchecked  bool // keep an existing link if the source ticket page could not be checked
+	ImageURL         string
+	CategoryAlias    string
+	CityHints        []string // кандидаты на название города, по порядку надёжности
+	VenueName        string
+	Address          string
+	StartsAt         time.Time
+	EndsAt           *time.Time
+	PriceMin         *string
+	PriceMax         *string
+	IsFree           bool
+	Observation      *Observation
 }
 
 // Observation records facts from a source with one stable card per session.
 type Observation struct {
-	SourceName             string    `json:"sourceName,omitempty"`
-	OriginalURL            string    `json:"originalUrl,omitempty"`
-	CheckedAt              time.Time `json:"checkedAt"`
-	URL                    string    `json:"url"`
-	Status                 string    `json:"status"`
-	SourceStatus           string    `json:"sourceStatus,omitempty"`
-	Availability           string    `json:"availability,omitempty"`
-	StartsAt               string    `json:"startsAt,omitempty"`
-	EndsAt                 string    `json:"endsAt,omitempty"`
-	DisplayedDate          string    `json:"displayedDate,omitempty"`
-	DisplayedPrice         string    `json:"displayedPrice,omitempty"`
-	Venue                  string    `json:"venue,omitempty"`
-	Address                string    `json:"address,omitempty"`
-	PriceMin               *string   `json:"priceMin,omitempty"`
-	PriceMax               *string   `json:"priceMax,omitempty"`
-	CheckError             string    `json:"checkError,omitempty"`
-	Notice                 string    `json:"notice,omitempty"`
-	Issues                 []string  `json:"issues,omitempty"`
-	Title                  string    `json:"title,omitempty"`
-	DisplayedTitle         string    `json:"displayedTitle,omitempty"`
-	DisplayedAddress       string    `json:"displayedAddress,omitempty"`
-	DraftsOnly             bool      `json:"-"`
-	VerifiedForPublication bool      `json:"verifiedForPublication,omitempty"`
+	SourceName             string     `json:"sourceName,omitempty"`
+	OriginalURL            string     `json:"originalUrl,omitempty"`
+	CheckedAt              time.Time  `json:"checkedAt"`
+	URL                    string     `json:"url"`
+	StatusURL              string     `json:"statusUrl,omitempty"`
+	ListingMissingSince    *time.Time `json:"listingMissingSince,omitempty"`
+	ScheduleChangedAt      *time.Time `json:"scheduleChangedAt,omitempty"`
+	Status                 string     `json:"status"`
+	SourceStatus           string     `json:"sourceStatus,omitempty"`
+	Availability           string     `json:"availability,omitempty"`
+	StartsAt               string     `json:"startsAt,omitempty"`
+	EndsAt                 string     `json:"endsAt,omitempty"`
+	DisplayedDate          string     `json:"displayedDate,omitempty"`
+	DisplayedPrice         string     `json:"displayedPrice,omitempty"`
+	Venue                  string     `json:"venue,omitempty"`
+	Address                string     `json:"address,omitempty"`
+	PriceMin               *string    `json:"priceMin,omitempty"`
+	PriceMax               *string    `json:"priceMax,omitempty"`
+	CheckError             string     `json:"checkError,omitempty"`
+	Notice                 string     `json:"notice,omitempty"`
+	Issues                 []string   `json:"issues,omitempty"`
+	Title                  string     `json:"title,omitempty"`
+	DisplayedTitle         string     `json:"displayedTitle,omitempty"`
+	DisplayedAddress       string     `json:"displayedAddress,omitempty"`
+	DraftsOnly             bool       `json:"-"`
+	ParallelDraft          bool       `json:"-"`
+	DirectSchedule         bool       `json:"directSchedule,omitempty"`
+	VerifiedForPublication bool       `json:"verifiedForPublication,omitempty"`
 }
 
 const (
@@ -80,7 +87,12 @@ type Stats struct {
 type Result struct {
 	Events     []Event
 	Stats      Stats
-	AllowEmpty bool // прочитанная выборка содержит только прошедшие события
+	AllowEmpty bool              // прочитанная выборка содержит только прошедшие события
+	Coverage   *ScheduleCoverage // проверенный интервал афиши [From, Until)
+}
+
+type ScheduleCoverage struct {
+	CheckedAt, From, Until time.Time
 }
 
 type Collector interface {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 
 	"afisha/internal/collector"
 	"afisha/internal/collector/citydog"
+	"afisha/internal/collector/directvenue"
 	"afisha/internal/collector/jsonld"
 	"afisha/internal/fetch"
 	"afisha/internal/notify"
@@ -65,8 +67,12 @@ func (c bezKassiraDraftCollector) Collect(ctx context.Context) (collector.Result
 
 func main() {
 	once := flag.Bool("once", false, "один прогон сборщиков и выход")
-	source := flag.String("source", "", "код источника для прогона с -once")
+	source := flag.String("source", "", "код источника для -once или -compare-direct")
 	draftsOnly := flag.Bool("drafts-only", false, "перепроверить только существующие черновики BezKassira")
+	directDrafts := flag.Bool("direct-drafts", false, "параллельный сбор прямых афиш в черновики")
+	compareDirect := flag.Bool("compare-direct", false, "сверить прямые афиши с опубликованными сеансами агрегаторов")
+	from := flag.String("from", "", "первый день сверки в Минске, ГГГГ-ММ-ДД")
+	until := flag.String("until", "", "день окончания сверки в Минске, не включается")
 	publishBez := flag.Bool("publish-bezkassira", false, "сводка по автопубликации черновиков BezKassira")
 	apply := flag.Bool("apply", false, "сохранить статусы и включить автопубликацию BezKassira")
 	notifyTest := flag.Bool("notify-test", false, "отправить проверочное сообщение в Telegram и выйти")
@@ -77,8 +83,17 @@ func main() {
 	if *draftsOnly && (!*once || *source != "bezkassira") {
 		log.Fatal("-drafts-only используется только с -once -source bezkassira")
 	}
-	if *source != "" && (!*once || *notifyTest) {
-		log.Fatal("-source используется только с -once")
+	if *directDrafts && (!*once || *draftsOnly || *notifyTest) {
+		log.Fatal("-direct-drafts используется с -once и без -drafts-only и -notify-test")
+	}
+	if *compareDirect && (*source == "" || *once || *notifyTest || *publishBez) {
+		log.Fatal("-compare-direct требует -source и используется без -once, -notify-test и -publish-bezkassira")
+	}
+	if !*compareDirect && (*from != "" || *until != "") {
+		log.Fatal("-from и -until используются только с -compare-direct")
+	}
+	if *source != "" && (!*once && !*compareDirect || *notifyTest) {
+		log.Fatal("-source используется только с -once или -compare-direct")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -103,6 +118,12 @@ func main() {
 	defer pool.Close()
 
 	st := store.New(pool)
+	if *compareDirect {
+		if err := writeDirectComparison(ctx, os.Stdout, st, *source, *from, *until); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *publishBez {
 		result, err := st.PublishBezKassiraDrafts(ctx, *apply)
 		if err != nil {
@@ -120,6 +141,7 @@ func main() {
 	}
 	client := fetch.New(ua, 2*time.Second)
 	bezClient := fetch.New(ua, 750*time.Millisecond)
+	museumClient := fetch.New(ua, 10*time.Second)
 
 	telegram := notify.NewTelegram(envOrFile("TELEGRAM_BOT_TOKEN"), envOrFile("TELEGRAM_CHAT_ID"), logger)
 	if *notifyTest {
@@ -141,6 +163,52 @@ func main() {
 		Factory: func(src store.SourceRow, cityName string) (collector.Collector, error) {
 			if src.Slug == "citydog" {
 				return citydog.New(src.Name, cityName, src.URL, userAgentToken, client, minsk, logger)
+			}
+			switch src.Slug {
+			case "philharmonic":
+				return directvenue.NewPhilharmonic(src.Name, cityName, userAgentToken, client, logger), nil
+			case "kupala":
+				return directvenue.NewKupala(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "musical-theatre":
+				return directvenue.NewMusical(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "skyline":
+				return directvenue.NewSkyline(src.Name, cityName, userAgentToken, client), nil
+			case "rtbd":
+				return directvenue.NewRTBD(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "new-drama-theatre":
+				return jsonld.NewTheatreCalendar(src.Name, userAgentToken, client), nil
+			case "hcdinamo-minsk":
+				return directvenue.NewHockeyCalendar(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "dinamo-minsk-football":
+				return directvenue.NewDinamoFootball(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "mooon-minsk":
+				return directvenue.NewMooon(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "kinoactor":
+				return directvenue.NewKinoActor(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "estrada-theatre":
+				return directvenue.NewEstrada(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "puppet-minsk":
+				return directvenue.NewPuppet(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "army-theatre":
+				return directvenue.NewArmyTheatre(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "minskconcert":
+				return directvenue.NewMinskConcert(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "minskmuseum":
+				return directvenue.NewMinskMuseum(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "sportpalace-minsk":
+				return directvenue.NewSportPalace(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "rdkp-minsk":
+				return directvenue.NewUnionPalace(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "falcon-cinema":
+				return directvenue.NewFalcon(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "yunost-minsk":
+				return directvenue.NewYunost(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "rguor-basketball":
+				return directvenue.NewRGUORBasketball(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "prizma-cinema":
+				return directvenue.NewPrizma(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "bogdanovich-museum":
+				return directvenue.NewBogdanovichMuseum(src.Name, cityName, userAgentToken, museumClient, minsk), nil
 			}
 			cfg, err := jsonld.ParseConfig([]byte(src.Config))
 			if err != nil {
@@ -167,7 +235,11 @@ func main() {
 	}
 
 	if *once {
-		if *source == "" {
+		if *directDrafts {
+			if !r.RunDirectDrafts(ctx, *source) {
+				log.Fatal("параллельный сбор завершился с ошибками")
+			}
+		} else if *source == "" {
 			r.RunOnce(ctx)
 		} else if !r.RunSourceOnce(ctx, *source) {
 			log.Fatal("сбор источника не завершился успешно")
@@ -177,6 +249,31 @@ func main() {
 
 	go serveHealth(pool)
 	schedule(ctx, r, st, logger)
+}
+
+func writeDirectComparison(ctx context.Context, output io.Writer, st *store.Store, slug, firstDay, endDay string) error {
+	minsk, err := time.LoadLocation("Europe/Minsk")
+	if err != nil {
+		return err
+	}
+	from, fromErr := time.ParseInLocation(time.DateOnly, firstDay, minsk)
+	until, untilErr := time.ParseInLocation(time.DateOnly, endDay, minsk)
+	if fromErr != nil || untilErr != nil || !until.After(from) {
+		return fmt.Errorf("задайте -from и -until в формате ГГГГ-ММ-ДД, начало раньше окончания")
+	}
+	rows, err := st.CompareDirect(ctx, slug, from, until)
+	if err != nil {
+		return err
+	}
+	if rows == nil {
+		rows = []store.DirectComparisonRow{}
+	}
+	return json.NewEncoder(output).Encode(struct {
+		Source string                      `json:"source"`
+		From   time.Time                   `json:"from"`
+		Until  time.Time                   `json:"until"`
+		Rows   []store.DirectComparisonRow `json:"rows"`
+	}{slug, from, until, rows})
 }
 
 func serveHealth(pool *pgxpool.Pool) {
@@ -209,7 +306,7 @@ func schedule(ctx context.Context, r *runner.Runner, st *store.Store, logger *sl
 
 	s := &sched.Schedule{
 		Hour: clock.Hour(), Minute: clock.Minute(), Loc: loc,
-		LastRun: st.LastRunAt,
+		LastRun: st.OldestEnabledRunAt,
 		Run: func(ctx context.Context) {
 			logger.Info("запуск по расписанию")
 			r.RunOnce(ctx)

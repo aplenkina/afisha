@@ -23,12 +23,13 @@ type NewEvent struct {
 // SourceReport — всё, что произошло с одним источником за запуск.
 type SourceReport struct {
 	Slug, Name string
-	Status     string // ok, empty, error
+	Status     string // ok, partial, empty, error
 	Err        string
 	Took       time.Duration
 	Stats      collector.Stats
 
 	Collected, Created, Updated, NoCity, NoCategory, Failed int
+	Missing                                                 int
 
 	NewByCategory map[string]int // alias -> сколько новых
 	New           []NewEvent
@@ -36,7 +37,19 @@ type SourceReport struct {
 
 // Healthy — запуск прошёл без замечаний.
 func (r SourceReport) Healthy() bool {
-	return r.Status == StatusOK && r.Failed == 0 && r.Stats.PagesFailed == 0 && r.Stats.PagesBlocked == 0 && r.Stats.DetailsFailed == 0
+	return r.Status == StatusOK && !r.hasImportErrors() && r.Missing == 0
+}
+
+func (r SourceReport) hasImportErrors() bool {
+	return r.Failed+r.Stats.PagesFailed+r.Stats.PagesBlocked+r.Stats.DetailsFailed+r.Stats.Broken > 0
+}
+
+func (r SourceReport) collectionProblems() string {
+	if r.Stats.PagesFailed+r.Stats.PagesBlocked+r.Stats.DetailsFailed+r.Stats.Broken == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", страницы недоступны %d, закрыты %d, карточки не загрузились %d, разметка не распознана %d",
+		r.Stats.PagesFailed, r.Stats.PagesBlocked, r.Stats.DetailsFailed, r.Stats.Broken)
 }
 
 // Summary — итог всего запуска.
@@ -119,6 +132,9 @@ func (s Summary) writeSource(b *strings.Builder, r SourceReport, loc *time.Locat
 	}
 	if r.Failed > 0 {
 		fmt.Fprintf(b, "  Ошибок записи: %d\n", r.Failed)
+	}
+	if r.Missing > 0 {
+		fmt.Fprintf(b, "  Сеансы отсутствуют в афише, требуется проверка: %d\n", r.Missing)
 	}
 
 	writePages(b, r.Stats)

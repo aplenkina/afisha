@@ -10,6 +10,8 @@ class EventSession extends DomainEntity
 {
     private ?int $id = null;
 
+    private bool $managedByImport = false;
+
     public function __construct(
         private readonly Event $event,
         private \DateTimeImmutable $startsAt,
@@ -31,38 +33,50 @@ class EventSession extends DomainEntity
     public function reschedule(\DateTimeImmutable $startsAt, ?\DateTimeImmutable $endsAt): void
     {
         self::assertChronology($startsAt, $endsAt);
+        if ($this->managedByImport && ($this->startsAt != $startsAt || $this->endsAt != $endsAt)) {
+            $this->managedByImport = false;
+        }
         $this->startsAt = $startsAt;
         $this->endsAt = $endsAt;
     }
 
     public function changeVenue(?int $venueId): void
     {
+        if ($this->managedByImport && $this->venueId !== $venueId) {
+            $this->managedByImport = false;
+        }
         $this->venueId = $venueId;
     }
 
     public function changeTicketUrl(?string $ticketUrl): void
     {
+        if ($this->managedByImport && $this->ticketUrl !== $ticketUrl) {
+            $this->managedByImport = false;
+        }
         $this->ticketUrl = $ticketUrl;
     }
 
     public function changeStatus(SessionStatus $status): void
     {
+        if ($this->managedByImport && $this->status !== $status) {
+            $this->managedByImport = false;
+        }
         $this->status = $status;
     }
 
     public function schedule(): void
     {
-        $this->status = SessionStatus::Scheduled;
+        $this->changeStatus(SessionStatus::Scheduled);
     }
 
     public function cancel(): void
     {
-        $this->status = SessionStatus::Cancelled;
+        $this->changeStatus(SessionStatus::Cancelled);
     }
 
     public function markSoldOut(): void
     {
-        $this->status = SessionStatus::SoldOut;
+        $this->changeStatus(SessionStatus::SoldOut);
     }
 
     public function getId(): int

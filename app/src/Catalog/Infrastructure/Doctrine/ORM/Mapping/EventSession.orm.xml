@@ -15,6 +15,11 @@
         <field name="endsAt" type="datetimetz_immutable" column="ends_at" nullable="true" />
         <field name="venueId" type="integer" column="venue_id" nullable="true" />
         <field name="ticketUrl" column="ticket_url" length="512" nullable="true" />
+        <field name="managedByImport" type="boolean" column="managed_by_import">
+            <options>
+                <option name="default">false</option>
+            </options>
+        </field>
         <field name="status" length="16" enum-type="App\Catalog\Domain\SessionStatus" />
 
         <many-to-one field="event" target-entity="App\Catalog\Domain\Event" inversed-by="sessions">

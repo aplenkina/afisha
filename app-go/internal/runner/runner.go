@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"time"
@@ -18,14 +19,17 @@ type Store interface {
 	CategoryNames(ctx context.Context) (map[string]string, error)
 	Sources(ctx context.Context) ([]store.SourceRow, error)
 	Save(ctx context.Context, sourceID, cityID, categoryID int, e collector.Event) (bool, error)
+	FlagMissingSessions(ctx context.Context, sourceID int, coverage collector.ScheduleCoverage, seen []string) (int, error)
+	FlagMissingDraftSessions(ctx context.Context, sourceID int, coverage collector.ScheduleCoverage, seen []string) (int, error)
 	RecordRun(ctx context.Context, sourceID int, status, summary string) error
 }
 
 // Итоги запуска источника, которые видны в админке.
 const (
-	StatusOK    = "ok"
-	StatusEmpty = "empty" // источник вернул 0 событий
-	StatusError = "error"
+	StatusOK      = "ok"
+	StatusPartial = "partial"
+	StatusEmpty   = "empty" // источник вернул 0 событий
+	StatusError   = "error"
 )
 
 // Factory собирает сборщик по настройкам источника из базы. cityName — город источника.
@@ -55,33 +59,56 @@ func (r *Runner) now() time.Time {
 // RunOnce обходит включённые источники из таблицы source и в конце присылает одну сводку.
 // Падение одного источника не мешает остальным.
 func (r *Runner) RunOnce(ctx context.Context) {
-	r.run(ctx, false, "")
+	r.run(ctx, runOptions{})
 }
 
 func (r *Runner) RefreshRecent(ctx context.Context) {
-	r.run(ctx, true, "")
+	r.run(ctx, runOptions{recent: true})
 }
 
 // RunSourceOnce runs one explicitly selected source independently of its schedule.
 func (r *Runner) RunSourceOnce(ctx context.Context, slug string) bool {
-	return r.run(ctx, false, slug)
+	return r.run(ctx, runOptions{onlySource: slug})
+}
+
+// RunDirectDrafts checks configured direct schedules without changing published cards.
+func (r *Runner) RunDirectDrafts(ctx context.Context, slug string) bool {
+	return r.run(ctx, runOptions{onlySource: slug, directDrafts: true})
+}
+
+type runOptions struct {
+	onlySource   string
+	recent       bool
+	directDrafts bool
+}
+
+type sourceImportMode struct {
+	DirectSchedule bool `json:"direct_schedule"`
+	ParallelDrafts bool `json:"parallel_drafts"`
 }
 
 type recentCollector interface {
 	CollectRecent(context.Context) (collector.Result, error)
 }
 
-func (r *Runner) run(ctx context.Context, recent bool, onlySource string) bool {
+func (r *Runner) run(ctx context.Context, options runOptions) bool {
 	started := r.now()
+	report := func(text string) {
+		if options.directDrafts {
+			r.Log.Info("параллельный импорт", "summary", text)
+			return
+		}
+		r.Notifier.Send(ctx, text)
+	}
 
 	cities, err := r.Store.Cities(ctx)
 	if err != nil {
-		r.Notifier.Send(ctx, "Сборщики: не прочитались города: "+err.Error())
+		report("Сборщики: не прочитались города: " + err.Error())
 		return false
 	}
 	categories, err := r.Store.Categories(ctx)
 	if err != nil {
-		r.Notifier.Send(ctx, "Сборщики: не прочитались категории: "+err.Error())
+		report("Сборщики: не прочитались категории: " + err.Error())
 		return false
 	}
 	categoryNames, err := r.Store.CategoryNames(ctx)
@@ -91,7 +118,7 @@ func (r *Runner) run(ctx context.Context, recent bool, onlySource string) bool {
 	}
 	sources, err := r.Store.Sources(ctx)
 	if err != nil {
-		r.Notifier.Send(ctx, "Сборщики: не прочитались источники: "+err.Error())
+		report("Сборщики: не прочитались источники: " + err.Error())
 		return false
 	}
 
@@ -105,37 +132,43 @@ func (r *Runner) run(ctx context.Context, recent bool, onlySource string) bool {
 	for _, src := range sources {
 		log := r.Log.With("source", src.Slug)
 
-		if (recent && src.Slug != "bezkassira") || (onlySource != "" && src.Slug != onlySource) {
+		if (options.recent && src.Slug != "bezkassira") || (options.onlySource != "" && src.Slug != options.onlySource) {
 			continue
 		}
-		if !src.Available && onlySource == "" {
+		var mode sourceImportMode
+		_ = json.Unmarshal([]byte(src.Config), &mode)
+		if options.directDrafts && !mode.DirectSchedule {
+			continue
+		}
+		if !src.Available && options.onlySource == "" && !options.directDrafts {
 			log.Info("источник выключен в админке, пропускаем")
 			sum.Disabled++
 			continue
 		}
 
-		c, report, ok := r.collectorFor(ctx, src, cityNames[src.CityID], recent)
+		c, sourceReport, ok := r.collectorFor(ctx, src, cityNames[src.CityID], options.recent)
 		if !ok {
-			if report == nil {
+			if sourceReport == nil {
 				sum.NoCollector++
 			} else {
-				sum.Reports = append(sum.Reports, *report)
+				sum.Reports = append(sum.Reports, *sourceReport)
 			}
 			continue
 		}
 
-		sum.Reports = append(sum.Reports, r.runCollector(ctx, log, src, c, cities, categories, recent))
+		parallelDrafts := options.directDrafts || mode.DirectSchedule && mode.ParallelDrafts
+		sum.Reports = append(sum.Reports, r.runCollector(ctx, log, src, c, cities, categories, options.recent, parallelDrafts))
 	}
 
 	sum.Took = r.now().Sub(started)
 
 	// Если запускать было нечего (всё выключено или без настроек), присылать нечего.
-	if len(sum.Reports) > 0 && (!recent || !sum.healthy()) {
-		r.Notifier.Send(ctx, sum.Format())
+	if len(sum.Reports) > 0 && (!options.recent || !sum.healthy()) {
+		report(sum.Format())
 	}
 	if len(sum.Reports) == 0 {
-		if onlySource != "" {
-			r.Log.Error("нет настроенного сборщика для источника", "source", onlySource)
+		if options.onlySource != "" || options.directDrafts {
+			r.Log.Error("нет источников для выбранного режима сбора", "source", options.onlySource)
 		}
 		return false
 	}
@@ -169,7 +202,7 @@ func (r *Runner) collectorFor(ctx context.Context, src store.SourceRow, cityName
 	return c, nil, true
 }
 
-func (r *Runner) runCollector(ctx context.Context, log *slog.Logger, src store.SourceRow, c collector.Collector, cities, categories map[string]int, recent bool) SourceReport {
+func (r *Runner) runCollector(ctx context.Context, log *slog.Logger, src store.SourceRow, c collector.Collector, cities, categories map[string]int, recent, parallelDrafts bool) SourceReport {
 	started := r.now()
 	rep := SourceReport{Slug: src.Slug, Name: src.Name, NewByCategory: map[string]int{}}
 	finish := func() SourceReport {
@@ -196,7 +229,7 @@ func (r *Runner) runCollector(ctx context.Context, log *slog.Logger, src store.S
 		return finish()
 	}
 	if len(res.Events) == 0 {
-		if res.AllowEmpty {
+		if res.AllowEmpty && !rep.hasImportErrors() {
 			rep.Status = StatusOK
 			summary := fmt.Sprintf("предстоящих событий нет, прошедших %d", res.Stats.Past)
 			log.Info(summary)
@@ -205,19 +238,29 @@ func (r *Runner) runCollector(ctx context.Context, log *slog.Logger, src store.S
 			}
 			return finish()
 		}
-		if recent && res.Stats.DetailsFailed == 0 && res.Stats.Broken == 0 && res.Stats.PagesBlocked == 0 {
+		if recent && !rep.hasImportErrors() {
 			rep.Status = StatusOK
 			return finish()
 		}
 		rep.Status = StatusEmpty
 		if !recent {
-			r.record(ctx, src, StatusEmpty, "источник вернул 0 событий")
+			r.record(ctx, src, StatusEmpty, "источник вернул 0 событий"+rep.collectionProblems())
 		}
 		return finish()
 	}
 
 	rep.Collected = len(res.Events)
 	for _, e := range res.Events {
+		if parallelDrafts {
+			if e.Observation == nil || e.Title != "" && !e.Observation.DirectSchedule {
+				log.Warn("нет подтверждения прямого источника", "external_id", e.ExternalID)
+				rep.Failed++
+				continue
+			}
+			observation := *e.Observation
+			observation.ParallelDraft = true
+			e.Observation = &observation
+		}
 		cityID, ok := matchCity(cities, e.CityHints)
 		stateOnly := e.Observation != nil && e.Title == ""
 		if stateOnly {
@@ -248,9 +291,25 @@ func (r *Runner) runCollector(ctx context.Context, log *slog.Logger, src store.S
 			rep.Updated++
 		}
 	}
+	if res.Coverage != nil && rep.Failed+rep.NoCity+rep.NoCategory == 0 &&
+		res.Stats.PagesBlocked+res.Stats.PagesFailed+res.Stats.DetailsFailed+res.Stats.Broken+res.Stats.NoCategory == 0 {
+		missing, err := r.flagMissingSessions(ctx, src.ID, *res.Coverage, res.Events, parallelDrafts)
+		if err != nil {
+			rep.Status, rep.Err = StatusError, "не удалось сверить сеансы: "+err.Error()
+			if !recent {
+				r.record(ctx, src, StatusError, rep.Err)
+			}
+			return finish()
+		}
+		rep.Missing = missing
+	}
 
 	line := fmt.Sprintf("собрано %d, новых %d, обновлено %d, пропущено %d, ошибок %d",
 		rep.Collected, rep.Created, rep.Updated, rep.NoCity+rep.NoCategory, rep.Failed)
+	if rep.Missing > 0 {
+		line += fmt.Sprintf(", отсутствуют в афише: %d", rep.Missing)
+	}
+	line += rep.collectionProblems()
 	if src.Slug == "bezkassira" {
 		review := 0
 		for _, e := range res.Events {
@@ -258,7 +317,7 @@ func (r *Runner) runCollector(ctx context.Context, log *slog.Logger, src store.S
 				review++
 			}
 		}
-		line += fmt.Sprintf(", на проверку %d, карточек не загрузилось %d", review, rep.Stats.DetailsFailed)
+		line += fmt.Sprintf(", на проверку %d", review)
 	}
 	log.Info("сборщик завершён", "took", r.now().Sub(started).Round(time.Second), "summary", line)
 
@@ -271,10 +330,27 @@ func (r *Runner) runCollector(ctx context.Context, log *slog.Logger, src store.S
 	}
 
 	rep.Status = StatusOK
+	if rep.hasImportErrors() {
+		rep.Status = StatusPartial
+	}
 	if !recent {
-		r.record(ctx, src, StatusOK, line)
+		r.record(ctx, src, rep.Status, line)
 	}
 	return finish()
+}
+
+func (r *Runner) flagMissingSessions(ctx context.Context, sourceID int, coverage collector.ScheduleCoverage, events []collector.Event, parallelDrafts bool) (int, error) {
+	if coverage.CheckedAt.IsZero() || !coverage.Until.After(coverage.From) {
+		return 0, nil
+	}
+	seen := make([]string, 0, len(events))
+	for _, event := range events {
+		seen = append(seen, event.ExternalID)
+	}
+	if parallelDrafts {
+		return r.Store.FlagMissingDraftSessions(ctx, sourceID, coverage, seen)
+	}
+	return r.Store.FlagMissingSessions(ctx, sourceID, coverage, seen)
 }
 
 func (r *Runner) record(ctx context.Context, src store.SourceRow, status, summary string) {

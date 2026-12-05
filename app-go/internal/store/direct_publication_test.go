@@ -1,0 +1,265 @@
+package store
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"afisha/internal/collector"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestDirectImportPublication(t *testing.T) {
+	databaseURL := os.Getenv("AFISHA_IMPORT_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("AFISHA_IMPORT_TEST_DATABASE_URL is required for the PostgreSQL integration test")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	var cityID, categoryID int
+	if err := pool.QueryRow(ctx, `SELECT city.id, category.id FROM city CROSS JOIN category
+		WHERE city.slug = 'minsk' AND category.alias = 'concert'`).Scan(&cityID, &categoryID); err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "integration-direct-publication-"
+	addSource := func(name string) int {
+		t.Helper()
+		var id int
+		if err := pool.QueryRow(ctx, `INSERT INTO source (city_id, name, slug, source_url, available, created_at, config)
+			VALUES ($1, $2, $3, 'https://venue.example', false, now(), '{}'::jsonb) RETURNING id`,
+			cityID, name, prefix+name).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := pool.Exec(ctx, "DELETE FROM source WHERE id = $1", id); err != nil {
+				t.Error(err)
+			}
+		})
+		return id
+	}
+	directID, otherID := addSource("direct"), addSource("other")
+	t.Cleanup(func() {
+		if _, err := pool.Exec(ctx, "DELETE FROM event WHERE slug LIKE $1", prefix+"%"); err != nil {
+			t.Error(err)
+		}
+	})
+
+	now := time.Now().UTC().Truncate(time.Second)
+	start := now.Add(24 * time.Hour)
+	buildEvent := func(id, title string, starts time.Time) collector.Event {
+		page := "https://venue.example/" + id
+		address := "Test address " + id
+		return collector.Event{
+			ExternalID: id, Slug: prefix + id, Title: title, SourceURL: page,
+			VenueName: "Test venue " + id, Address: address, StartsAt: starts,
+			Observation: &collector.Observation{
+				DirectSchedule: true, Status: collector.ObservedScheduled, CheckedAt: now,
+				StartsAt: starts.Format(time.RFC3339), URL: page, Venue: "Test venue " + id, Address: address,
+			},
+		}
+	}
+
+	store := New(pool)
+	save := func(sourceID int, event collector.Event, wantCreated bool) {
+		t.Helper()
+		created, err := store.Save(ctx, sourceID, cityID, categoryID, event)
+		if err != nil || created != wantCreated {
+			t.Fatalf("Save(%q) created=%v err=%v, expected created=%v", event.ExternalID, created, err, wantCreated)
+		}
+	}
+	assertStatus := func(id, want string) {
+		t.Helper()
+		var status string
+		if err := pool.QueryRow(ctx, "SELECT status FROM event WHERE slug = $1", prefix+id).Scan(&status); err != nil || status != want {
+			t.Fatalf("%s status=%q err=%v, expected %q", id, status, err, want)
+		}
+	}
+
+	disabled := buildEvent("disabled", "Проверка отключённой публикации", start)
+	save(directID, disabled, true)
+	assertStatus("disabled", "draft")
+	original := buildEvent("original", "Проверка: свет, тень", start)
+	original.TicketURL = "https://tickets.example/410"
+	save(otherID, original, true)
+	var originalID int
+	if err := pool.QueryRow(ctx, "UPDATE event SET status = 'published' WHERE slug = $1 RETURNING id", original.Slug).Scan(&originalID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE source SET config = '{"auto_publish_direct":true,"direct_schedule":true}' WHERE id = $1`, directID); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("published duplicate ignores punctuation and venue", func(t *testing.T) {
+		duplicate := buildEvent("duplicate", "ПРОВЕРКА СВЕТ ТЕНЬ", start)
+		save(directID, duplicate, true)
+		assertStatus("duplicate", "duplicate")
+		var primaryID int
+		if err := pool.QueryRow(ctx, "SELECT duplicate_of_id FROM event WHERE slug = $1", duplicate.Slug).
+			Scan(&primaryID); err != nil || primaryID != originalID {
+			t.Fatalf("original=%d expected=%d err=%v", primaryID, originalID, err)
+		}
+	})
+
+	t.Run("verified session keeps display punctuation", func(t *testing.T) {
+		event := buildEvent("verified", "ПРОВЕРКА: СВЕТ, ТЕНЬ", start.Add(time.Hour))
+		save(directID, event, true)
+		save(directID, event, false)
+		assertStatus("verified", "published")
+		var display, raw string
+		if err := pool.QueryRow(ctx, `SELECT title, import_observation->>'displayedTitle'
+			FROM event WHERE slug = $1`, event.Slug).Scan(&display, &raw); err != nil ||
+			display != "Проверка: свет, тень" || raw != event.Title {
+			t.Fatalf("display=%q raw=%q err=%v", display, raw, err)
+		}
+	})
+
+	t.Run("conflicting ticket link stays under review", func(t *testing.T) {
+		event := buildEvent("conflict", "Другое название", start.Add(2*time.Hour))
+		event.TicketURL = original.TicketURL
+		save(directID, event, true)
+		assertStatus("conflict", "draft")
+		save(directID, event, false)
+		assertStatus("conflict", "draft")
+		var issue string
+		if err := pool.QueryRow(ctx, `SELECT import_observation->'issues'->>0 FROM event WHERE slug = $1`, event.Slug).
+			Scan(&issue); err != nil || issue == "" {
+			t.Fatalf("issue=%q err=%v", issue, err)
+		}
+	})
+
+	t.Run("existing drafts remain under editorial control", func(t *testing.T) {
+		save(directID, disabled, false)
+		assertStatus("disabled", "draft")
+	})
+
+	t.Run("separate draft run never changes public cards or marks a new draft duplicate", func(t *testing.T) {
+		event := buildEvent("parallel", original.Title, start)
+		event.Observation.ParallelDraft = true
+		save(directID, event, true)
+		save(directID, event, false)
+		assertStatus("parallel", "draft")
+
+		published := buildEvent("shadow-protected", "Опубликованная карточка прямого источника", start)
+		save(directID, published, true)
+		assertStatus("shadow-protected", "published")
+		save(directID, collector.Event{ExternalID: published.ExternalID, Observation: &collector.Observation{
+			ParallelDraft: true, Status: collector.ObservedCancelled, CheckedAt: now.Add(time.Second),
+			StatusURL: published.SourceURL, URL: published.SourceURL,
+		}}, false)
+
+		coverage := collector.ScheduleCoverage{From: start.Add(-time.Hour), Until: start.Add(time.Hour), CheckedAt: now.Add(time.Minute)}
+		if _, err := store.FlagMissingDraftSessions(ctx, directID, coverage, []string{disabled.ExternalID}); err != nil {
+			t.Fatal(err)
+		}
+		assertStatus("shadow-protected", "published")
+		for slug, expected := range map[string]bool{published.Slug: false, event.Slug: true} {
+			var missing bool
+			if err := pool.QueryRow(ctx, `SELECT jsonb_exists(import_observation, 'listingMissingSince')
+				FROM event WHERE slug = $1`, slug).Scan(&missing); err != nil || missing != expected {
+				t.Fatalf("slug=%q missing=%v expected=%v err=%v", slug, missing, expected, err)
+			}
+		}
+	})
+
+	t.Run("comparison uses normalized title and time and keeps baseline scope visible", func(t *testing.T) {
+		var aggregatorID int
+		if err := pool.QueryRow(ctx, "SELECT id FROM source WHERE slug = 'bezkassira'").Scan(&aggregatorID); err != nil {
+			t.Fatal(err)
+		}
+		date := start.AddDate(0, 0, 10)
+		reference := buildEvent("compare-match", "Сверка: Первый, концерт", date)
+		reference.Observation.ParallelDraft = true
+		save(directID, reference, true)
+		additional := buildEvent("compare-extra", "Прямой показ", date.Add(time.Hour))
+		additional.Observation.ParallelDraft = true
+		save(directID, additional, true)
+
+		addBaseline := func(event collector.Event) {
+			t.Helper()
+			event.Observation.DirectSchedule = false
+			save(aggregatorID, event, true)
+			if _, err := pool.Exec(ctx, "UPDATE event SET status = 'published' WHERE slug = $1", event.Slug); err != nil {
+				t.Fatal(err)
+			}
+		}
+		addBaseline(buildEvent("baseline-match", "Сверка первый концерт", date))
+		missing := buildEvent("baseline-missing", "Выступление только в агрегаторе", date.Add(2*time.Hour))
+		missing.VenueName = reference.VenueName
+		addBaseline(missing)
+		addBaseline(buildEvent("baseline-unrelated", "Площадка вне сверки", date.Add(3*time.Hour)))
+
+		rows, err := store.CompareDirect(ctx, prefix+"direct", date, date.Add(4*time.Hour))
+		if err != nil || len(rows) != 3 {
+			t.Fatalf("comparison returned %+v, %v", rows, err)
+		}
+		for i, state := range []string{"matched", "direct_only", "aggregator_only"} {
+			if rows[i].State != state || !rows[i].PriceMissing || !rows[i].TicketMissing {
+				t.Fatalf("unexpected row %d: %+v", i, rows[i])
+			}
+		}
+	})
+
+	t.Run("missing and failed checks remain separate from confirmed changes", func(t *testing.T) {
+		event := buildEvent("monitored", "Проверка истории изменений", start)
+		save(directID, event, true)
+		coverage := collector.ScheduleCoverage{From: start.Add(-time.Hour), Until: start.Add(time.Hour), CheckedAt: now.Add(time.Second)}
+		if _, err := store.FlagMissingSessions(ctx, directID, coverage, []string{}); err != nil {
+			t.Fatal(err)
+		}
+		save(directID, collector.Event{ExternalID: event.ExternalID, Observation: &collector.Observation{
+			Status: collector.ObservedUnavailable, URL: event.SourceURL, CheckedAt: now.Add(2 * time.Second), CheckError: "timeout",
+		}}, false)
+
+		check := func(status string, missing, failed bool, changedAt string) {
+			t.Helper()
+			var gotStatus string
+			var gotMissing, gotFailed bool
+			var gotChange string
+			if err := pool.QueryRow(ctx, `
+				SELECT import_observation->>'status', jsonb_exists(import_observation, 'listingMissingSince'),
+					jsonb_exists(import_observation, 'checkError'), COALESCE(import_observation->>'scheduleChangedAt', '')
+				FROM event WHERE slug = $1`, event.Slug).
+				Scan(&gotStatus, &gotMissing, &gotFailed, &gotChange); err != nil || gotStatus != status ||
+				gotMissing != missing || gotFailed != failed || gotChange != changedAt {
+				t.Fatalf("status=%q missing=%v failed=%v changed=%q err=%v", gotStatus, gotMissing, gotFailed, gotChange, err)
+			}
+		}
+		check(collector.ObservedScheduled, true, true, "")
+		event.StartsAt = start.Add(3 * time.Hour)
+		event.Observation.StartsAt = event.StartsAt.Format(time.RFC3339)
+		event.Observation.CheckedAt = now.Add(3 * time.Second)
+		save(directID, event, false)
+		changedAt := event.Observation.CheckedAt.Format(time.RFC3339)
+		check(collector.ObservedScheduled, false, false, changedAt)
+
+		event.Observation.CheckedAt = now.Add(4 * time.Second)
+		save(directID, event, false)
+		check(collector.ObservedScheduled, false, false, changedAt)
+	})
+
+	for _, test := range []struct {
+		id     string
+		change func(*collector.Event)
+	}{
+		{"stale", func(e *collector.Event) { e.Observation.CheckedAt = now.Add(-31 * time.Hour) }},
+		{"unknown-source", func(e *collector.Event) { e.SourceURL = "https://other.example/event"; e.Observation.URL = e.SourceURL }},
+		{"missing-start", func(e *collector.Event) { e.Observation.StartsAt = "" }},
+		{"missing-address", func(e *collector.Event) { e.Address = "" }},
+		{"unknown-provenance", func(e *collector.Event) { e.Observation.DirectSchedule = false }},
+		{"title-review", func(e *collector.Event) { e.Title = "Концерт для скрипки" }},
+	} {
+		t.Run(test.id, func(t *testing.T) {
+			event := buildEvent(test.id, "Карточка для проверки "+test.id, start)
+			test.change(&event)
+			save(directID, event, true)
+			assertStatus(test.id, "draft")
+		})
+	}
+}
