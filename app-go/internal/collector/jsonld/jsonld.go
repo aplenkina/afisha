@@ -225,6 +225,7 @@ func (p *ldPrice) UnmarshalJSON(raw []byte) error {
 }
 
 type ldEvent struct {
+	ID          string `json:"@id"`
 	Status      string `json:"eventStatus"`
 	Description string `json:"description"`
 	Type        string `json:"@type"`

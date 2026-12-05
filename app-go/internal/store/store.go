@@ -128,10 +128,13 @@ func (s *Store) RecordRun(ctx context.Context, sourceID int, status, summary str
 	return err
 }
 
-// LastRunAt — самый поздний запуск среди всех источников; нулевое время, если запусков не было.
-func (s *Store) LastRunAt(ctx context.Context) (time.Time, error) {
+// OldestEnabledRunAt returns zero until every enabled source has been attempted.
+// A manual run for one source must not suppress the scheduled run for the others.
+func (s *Store) OldestEnabledRunAt(ctx context.Context) (time.Time, error) {
 	var t *time.Time
-	if err := s.pool.QueryRow(ctx, `SELECT max(last_run_at) FROM source`).Scan(&t); err != nil {
+	if err := s.pool.QueryRow(ctx, `
+		SELECT CASE WHEN count(last_run_at) = count(*) THEN min(last_run_at) END
+		FROM source WHERE available`).Scan(&t); err != nil {
 		return time.Time{}, err
 	}
 	if t == nil {

@@ -26,6 +26,8 @@ final class OperationsController extends AbstractController
         return $this->render('admin/operations/index.html.twig', [
             'database' => $databaseHealthy,
             'import' => $databaseHealthy ? $checks->import() : null,
+            'bezKassiraQuality' => $databaseHealthy ? $checks->bezKassiraQuality() : null,
+            'directImportQuality' => $databaseHealthy ? $checks->directImportQuality() : null,
             'localCheckedAt' => time(),
             'external' => $monitor->latest(),
             'resources' => $metrics->latest(),

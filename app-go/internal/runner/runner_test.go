@@ -41,12 +41,15 @@ func TestMatchCity(t *testing.T) {
 type recordedRun struct{ status, summary string }
 
 type fakeStore struct {
-	available bool
-	config    string
-	extra     []store.SourceRow // дополнительные источники
-	saved     []collector.Event
-	runs      []recordedRun
-	created   map[string]bool // ExternalID -> уже есть в базе
+	available          bool
+	config             string
+	extra              []store.SourceRow // дополнительные источники
+	saved              []collector.Event
+	runs               []recordedRun
+	created            map[string]bool // ExternalID -> уже есть в базе
+	missing            int
+	checkedIDs         []string
+	draftsOnlyCoverage bool
 }
 
 func (f *fakeStore) Cities(context.Context) (map[string]int, error) {
@@ -74,6 +77,47 @@ func (f *fakeStore) Save(_ context.Context, _, _, _ int, e collector.Event) (boo
 func (f *fakeStore) RecordRun(_ context.Context, _ int, status, summary string) error {
 	f.runs = append(f.runs, recordedRun{status, summary})
 	return nil
+}
+
+func (f *fakeStore) FlagMissingSessions(_ context.Context, _ int, _ collector.ScheduleCoverage, seen []string) (int, error) {
+	f.checkedIDs = seen
+	return f.missing, nil
+}
+
+func (f *fakeStore) FlagMissingDraftSessions(ctx context.Context, sourceID int, coverage collector.ScheduleCoverage, seen []string) (int, error) {
+	f.draftsOnlyCoverage = true
+	return f.FlagMissingSessions(ctx, sourceID, coverage, seen)
+}
+
+func TestDirectDraftRunSelectsDirectSourcesAndScopesMissingChecks(t *testing.T) {
+	ctx := context.Background()
+	direct := event("direct-event", "concert", "Минск")
+	direct.Observation = &collector.Observation{DirectSchedule: true}
+	c := withEvents(direct)
+	c.res.Coverage = &collector.ScheduleCoverage{
+		From: time.Now(), Until: time.Now().Add(time.Hour), CheckedAt: time.Now(),
+	}
+	st := &fakeStore{config: `{"direct_schedule":true}`}
+	r, notifier := newRunner(st, c)
+	if !r.RunDirectDrafts(ctx, "") {
+		t.Fatal("configured disabled source must be available in the manual draft run")
+	}
+	if len(st.saved) != 1 || !st.saved[0].Observation.ParallelDraft || direct.Observation.ParallelDraft ||
+		!st.draftsOnlyCoverage || len(notifier.messages) != 0 {
+		t.Fatal("manual run did not isolate draft writes, missing checks, or notifications")
+	}
+
+	st.available = true
+	st.config = `{"direct_schedule":true,"parallel_drafts":true}`
+	r.RunOnce(ctx)
+	if len(st.saved) != 2 || !st.saved[1].Observation.ParallelDraft {
+		t.Fatal("scheduled run did not use configured draft mode")
+	}
+
+	st.config = `{}`
+	if r.RunDirectDrafts(ctx, "fake") || c.calls != 2 {
+		t.Fatal("manual draft mode ran a source not registered as direct")
+	}
 }
 
 type fakeCollector struct {
@@ -143,7 +187,7 @@ func contains(t *testing.T, text string, parts ...string) {
 	}
 }
 
-func TestSuccessfulRunSendsFullSummary(t *testing.T) {
+func TestPartialRunSendsFullSummary(t *testing.T) {
 	st := &fakeStore{available: true, created: map[string]bool{"old": true}}
 	c := withEvents(
 		event("new-concert", "concert", "Минск"),
@@ -159,8 +203,8 @@ func TestSuccessfulRunSendsFullSummary(t *testing.T) {
 
 	msg := oneMessage(t, n)
 	contains(t, msg,
-		"✅ Сбор событий завершён",
-		"Fake — ✅ успешно",
+		"⚠️ Сбор событий завершён с замечаниями",
+		"Fake — ⚠️ с замечаниями",
 		"Собрано: 5",
 		"Новых: 2 · обновлено: 1",
 		"Пропущено при записи: 2 (город не определён: 1, категории нет в базе: 1)",
@@ -169,7 +213,27 @@ func TestSuccessfulRunSendsFullSummary(t *testing.T) {
 		"Новые по категориям: Концерты — 1, Спорт — 1",
 		"• new-concert — 21.10 19:00, Минск, Клуб", // 16:00 UTC = 19:00 Минск
 	)
-	assertOneRun(t, st, StatusOK, "собрано 5, новых 2, обновлено 1, пропущено 2, ошибок 0")
+	assertOneRun(t, st, StatusPartial, "собрано 5, новых 2, обновлено 1, пропущено 2, ошибок 0")
+}
+
+func TestMissingSessionsCheckedOnlyAfterCompleteImport(t *testing.T) {
+	for _, broken := range []int{0, 1} {
+		st := &fakeStore{available: true, missing: 1}
+		c := withEvents(event("known", "concert", "Минск"))
+		now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		c.res.Coverage = &collector.ScheduleCoverage{CheckedAt: now, From: now, Until: now.Add(time.Hour)}
+		c.res.Stats.Broken = broken
+		r, notifier := newRunner(st, c)
+		r.RunOnce(context.Background())
+		if broken == 0 {
+			if len(st.checkedIDs) != 1 || st.checkedIDs[0] != "known" {
+				t.Fatalf("incorrect comparison set: %v", st.checkedIDs)
+			}
+			contains(t, oneMessage(t, notifier), "Сеансы отсутствуют в афише, требуется проверка: 1")
+		} else if st.checkedIDs != nil {
+			t.Fatal("an incomplete run was used to flag missing sessions")
+		}
+	}
 }
 
 func TestSummaryWithoutNewEventsStillReportsCounters(t *testing.T) {
@@ -226,6 +290,19 @@ func TestPagesProblemsMakeSummaryWarn(t *testing.T) {
 
 	contains(t, oneMessage(t, n), "⚠️ Сбор событий завершён с замечаниями", "с замечаниями",
 		"загружено 3 из 5 (закрыто в robots.txt: 1, не загрузилось: 1)")
+	assertOneRun(t, st, StatusPartial, "страницы недоступны 1, закрыты 1")
+}
+
+func TestEmptySourceWithParserFailureIsNotReportedAsSuccessful(t *testing.T) {
+	st := &fakeStore{available: true}
+	c := withEvents()
+	c.res.AllowEmpty = true
+	c.res.Stats.Broken = 1
+	r, _ := newRunner(st, c)
+
+	r.RunOnce(context.Background())
+
+	assertOneRun(t, st, StatusEmpty, "разметка не распознана 1")
 }
 
 func TestDisabledSourceIsNotRunAndNotReported(t *testing.T) {

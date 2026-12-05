@@ -1,7 +1,7 @@
 {% extends '@EasyAdmin/page/content.html.twig' %}
 
-{% set run_labels = {ok: 'Успешно', empty: '0 событий', error: 'Ошибка'} %}
-{% set run_badges = {ok: 'text-bg-success', empty: 'text-bg-warning', error: 'text-bg-danger'} %}
+{% set run_labels = {ok: 'Успешно', partial: 'С ошибками', empty: '0 событий', error: 'Ошибка'} %}
+{% set run_badges = {ok: 'text-bg-success', partial: 'text-bg-warning', empty: 'text-bg-warning', error: 'text-bg-danger'} %}
 
 {% block content_title 'Источники' %}
 {% block main %}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"time"
 
 	"afisha/internal/collector"
@@ -40,10 +41,18 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 	err := tx.QueryRow(ctx, `
 		SELECT id, status, import_observation FROM event WHERE source_id = $1 AND external_id = $2 FOR UPDATE`,
 		sourceID, e.ExternalID).Scan(&eventID, &eventStatus, &previousJSON)
+	adopted := false
+	if errors.Is(err, pgx.ErrNoRows) && e.LegacyExternalID != "" {
+		eventID, eventStatus, previousJSON, err = findLegacyImport(ctx, tx, sourceID, e)
+		adopted = err == nil
+	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
 	if observation.DraftsOnly && eventStatus != "draft" {
+		return false, nil
+	}
+	if observation.ParallelDraft && eventID != 0 && eventStatus != "draft" {
 		return false, nil
 	}
 	if errors.Is(err, pgx.ErrNoRows) && e.Title == "" {
@@ -54,8 +63,17 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 		if err := json.Unmarshal(previousJSON, &previous); err != nil {
 			return false, err
 		}
-		if observation.CheckedAt.Before(previous.CheckedAt) {
+		if observation.CheckedAt.Before(previous.CheckedAt) ||
+			previous.ListingMissingSince != nil && observation.CheckedAt.Before(*previous.ListingMissingSince) {
 			return false, nil
+		}
+	}
+	if observation.ParallelDraft && e.Title == "" && !previous.DirectSchedule {
+		return false, nil
+	}
+	if adopted {
+		if _, err := tx.Exec(ctx, "UPDATE event SET external_id = $2 WHERE id = $1", eventID, e.ExternalID); err != nil {
+			return false, err
 		}
 	}
 	if observation.Status == collector.ObservedUnavailable {
@@ -67,10 +85,37 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 			eventID, observation.CheckError, observation.CheckedAt.Format(time.RFC3339))
 		return false, err
 	}
+	if e.Title == "" && observation.StatusURL != "" && len(previousJSON) > 0 {
+		update := observation
+		observation = previous
+		observation.Status = update.Status
+		observation.StatusURL = update.StatusURL
+		observation.ListingMissingSince = nil
+		observation.Notice = update.Notice
+		observation.CheckedAt = update.CheckedAt
+		observation.CheckError = ""
+		observation.VerifiedForPublication = false
+	}
 	if e.Title != "" {
 		observation.Title = title.Display
+		if observation.DirectSchedule && observation.DisplayedTitle == "" {
+			observation.DisplayedTitle = e.Title
+		}
 		if title.ReviewReason != "" {
 			observation.Issues = append(append([]string(nil), observation.Issues...), title.ReviewReason)
+		}
+	}
+
+	previousStart, _ := time.Parse(time.RFC3339, previous.StartsAt)
+	venueChanged := previous.Venue != observation.Venue || previous.Address != observation.Address
+	if observation.DirectSchedule || previous.DirectSchedule {
+		observation.ScheduleChangedAt = previous.ScheduleChangedAt
+		statusChanged := previous.Status != observation.Status &&
+			(scheduleInterrupted(previous.Status) || scheduleInterrupted(observation.Status))
+		sessionChanged := previous.HasConfirmedSession() && observation.HasConfirmedSession() &&
+			(!previousStart.IsZero() && !previousStart.Equal(e.StartsAt) || previous.Venue != "" && venueChanged)
+		if previous.Status != "" && (statusChanged || sessionChanged) {
+			observation.ScheduleChangedAt = &observation.CheckedAt
 		}
 	}
 
@@ -111,10 +156,10 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 				price_min = CASE WHEN $5 THEN $4::numeric ELSE price_min END,
 				price_max = CASE WHEN $5 THEN $6::numeric ELSE price_max END,
 				is_free = CASE WHEN $5 THEN $8 ELSE is_free END,
-				ticket_url = CASE WHEN $5 THEN $7 ELSE ticket_url END,
+				ticket_url = CASE WHEN $5 AND NOT $9 THEN $7 ELSE ticket_url END,
 				updated_at = now()
 			WHERE id = $1`, eventID, encoded, observation.URL, e.PriceMin,
-			observation.HasConfirmedSession() && (e.PriceMin != nil || observation.SourceName == "CityDog" && e.IsFree), e.PriceMax, nullable(e.TicketURL), e.IsFree)
+			observation.HasConfirmedSession() && (e.PriceMin != nil || observation.SourceName == "CityDog" && e.IsFree), e.PriceMax, nullable(e.TicketURL), e.IsFree, e.TicketUnchecked)
 		if err != nil {
 			return false, err
 		}
@@ -149,7 +194,6 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 		return false, err
 	}
 
-	previousStart, _ := time.Parse(time.RFC3339, previous.StartsAt)
 	titleChanged := previous.Title != "" && previous.Title != observation.Title
 	if titleChanged {
 		// Existing observations can still contain the full heading from the source.
@@ -162,7 +206,6 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 		}
 	}
 	sessionChanged := !previous.HasConfirmedSession() || !previousStart.Equal(e.StartsAt) || titleChanged
-	venueChanged := previous.Venue != observation.Venue || previous.Address != observation.Address
 	if !created && (sessionChanged || venueChanged) {
 		reopen := sessionChanged || eventStatus != "duplicate"
 		_, err = tx.Exec(ctx, `UPDATE event SET
@@ -181,11 +224,22 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 		SELECT $1, $2, $3, $4, $5, $6, true
 		WHERE NOT EXISTS (SELECT 1 FROM event_session WHERE event_id = $1 AND NOT managed_by_import AND status <> 'cancelled')
 		ON CONFLICT (event_id, starts_at, venue_id) DO UPDATE SET
-			ends_at = EXCLUDED.ends_at, ticket_url = EXCLUDED.ticket_url, status = EXCLUDED.status
+			ends_at = EXCLUDED.ends_at,
+			ticket_url = CASE WHEN $7 THEN event_session.ticket_url ELSE EXCLUDED.ticket_url END,
+			status = EXCLUDED.status
 		WHERE event_session.managed_by_import`,
-		eventID, e.StartsAt, e.EndsAt, venueID, nullable(e.TicketURL), status)
-	if err != nil || !created || title.ReviewReason != "" {
+		eventID, e.StartsAt, e.EndsAt, venueID, nullable(e.TicketURL), status, e.TicketUnchecked)
+	if err != nil || title.ReviewReason != "" || observation.ParallelDraft {
 		return created, err
+	}
+	if observation.DirectSchedule && source != "bezkassira" && (created || eventStatus == "draft") {
+		handled, err := publishDirectImport(ctx, tx, sourceID, eventID, e, observation, created)
+		if handled || err != nil {
+			return created, err
+		}
+	}
+	if !created {
+		return created, nil
 	}
 	if source != "bezkassira" {
 		return created, markImportedDuplicate(ctx, tx, eventID)
@@ -204,4 +258,75 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 	}
 
 	return created, markImportedDuplicate(ctx, tx, eventID)
+}
+
+func scheduleInterrupted(status string) bool {
+	return status == collector.ObservedCancelled || status == collector.ObservedPostponed
+}
+
+func findLegacyImport(ctx context.Context, tx pgx.Tx, sourceID int, e collector.Event) (int, string, []byte, error) {
+	var id int
+	var status string
+	var observation []byte
+	err := tx.QueryRow(ctx, `SELECT id, status, import_observation FROM event
+		WHERE source_id = $1 AND external_id = $2 FOR UPDATE`, sourceID, e.LegacyExternalID).
+		Scan(&id, &status, &observation)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return id, status, observation, err
+	}
+	// An announcement with an afisha ID identifies a particular showing, unlike a repertory page.
+	var sessionURL string
+	if page, err := url.Parse(e.SourceURL); err == nil && page.Query().Get("afisha") != "" {
+		sessionURL = e.SourceURL
+	}
+	rows, err := tx.Query(ctx, `SELECT id, status, import_observation FROM event
+		WHERE source_id = $1 AND import_observation IS NOT NULL
+		  AND ((NULLIF($2, '') IS NOT NULL AND import_observation->>'url' = $2)
+		       OR (NULLIF($3, '') IS NOT NULL AND ticket_url = $3))
+		LIMIT 2 FOR UPDATE`, sourceID, sessionURL, e.TicketURL)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	type match struct {
+		id          int
+		status      string
+		observation []byte
+	}
+	matched, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (match, error) {
+		var found match
+		err := row.Scan(&found.id, &found.status, &found.observation)
+		return found, err
+	})
+	return matched.id, matched.status, matched.observation, err
+}
+
+func (s *Store) FlagMissingSessions(ctx context.Context, sourceID int, coverage collector.ScheduleCoverage, seen []string) (int, error) {
+	return s.flagMissingSessions(ctx, sourceID, coverage, seen, false)
+}
+
+func (s *Store) FlagMissingDraftSessions(ctx context.Context, sourceID int, coverage collector.ScheduleCoverage, seen []string) (int, error) {
+	return s.flagMissingSessions(ctx, sourceID, coverage, seen, true)
+}
+
+func (s *Store) flagMissingSessions(ctx context.Context, sourceID int, coverage collector.ScheduleCoverage, seen []string, draftsOnly bool) (int, error) {
+	var count int
+	err := s.pool.QueryRow(ctx, `WITH missing AS (
+		SELECT e.id FROM event e
+		WHERE e.source_id = $1 AND e.status IN ('draft', 'published', 'duplicate')
+		  AND (NOT $6 OR e.status = 'draft')
+		  AND NOT (e.external_id = ANY($4::text[]))
+		  AND e.import_observation->>'status' IN ('scheduled', 'sold_out')
+		  AND CASE WHEN pg_input_is_valid(e.import_observation->>'checkedAt', 'timestamptz')
+		      THEN (e.import_observation->>'checkedAt')::timestamptz < $5::text::timestamptz ELSE false END
+		  AND EXISTS (SELECT 1 FROM event_session se WHERE se.event_id = e.id
+		      AND se.managed_by_import AND se.status <> 'cancelled'
+		      AND se.starts_at >= $2 AND se.starts_at < $3)
+		FOR UPDATE OF e
+	), flagged AS (
+		UPDATE event e SET import_observation = e.import_observation || jsonb_build_object('listingMissingSince', $5::text)
+		FROM missing m WHERE m.id = e.id AND NOT jsonb_exists(e.import_observation, 'listingMissingSince')
+	)
+	SELECT count(*) FROM missing`, sourceID, coverage.From, coverage.Until, seen,
+		coverage.CheckedAt.Format(time.RFC3339Nano), draftsOnly).Scan(&count)
+	return count, err
 }
