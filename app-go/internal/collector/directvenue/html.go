@@ -2,10 +2,27 @@ package directvenue
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 
 	"golang.org/x/net/html"
 )
+
+var ticketProEventPath = regexp.MustCompile(`^/(?:ru/event|bilety-na-koncert)/[a-z0-9-]+/?$`)
+
+func ticketProEventURL(root *html.Node) string {
+	for node := range root.Descendants() {
+		if node.Type != html.ElementNode || node.Data != "a" {
+			continue
+		}
+		link, err := url.Parse(attribute(node, "href"))
+		if err == nil && link.Scheme == "https" && link.User == nil &&
+			(link.Host == "ticketpro.by" || link.Host == "www.ticketpro.by") && ticketProEventPath.MatchString(link.Path) {
+			return link.String()
+		}
+	}
+	return ""
+}
 
 func sourcePath(baseURL, raw string) string {
 	ref, err := url.Parse(raw)

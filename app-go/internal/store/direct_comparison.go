@@ -33,6 +33,7 @@ func (s *Store) CompareDirect(ctx context.Context, slug string, from, until time
 		WITH sessions AS (
 			SELECT e.id, e.title, afisha_normalized_title(e.title) AS title_key, se.starts_at,
 				COALESCE(se.venue_id, e.venue_id) AS venue_id, COALESCE(v.name, '') AS venue, s.slug,
+				e.external_id, e.import_observation->>'bezKassiraActivityId' AS bezkassira_activity_id,
 				e.price_min IS NULL AND NOT e.is_free AS price_missing,
 				NOT e.is_free AND COALESCE(NULLIF(se.ticket_url, ''), NULLIF(e.ticket_url, '')) IS NULL AS ticket_missing,
 				e.source_id = $1 AS is_direct
@@ -44,25 +45,31 @@ func (s *Store) CompareDirect(ctx context.Context, slug string, from, until time
 			  AND (
 				(e.source_id = $1 AND e.status IN ('draft', 'published', 'duplicate')
 				 AND e.import_observation @> '{"directSchedule":true}')
-				OR (s.slug IN ('bezkassira', 'ticketpro', 'citydog') AND e.status = 'published')
+				OR (s.slug IN ('bezkassira', 'ticketpro', 'citydog', 'hubl') AND e.status = 'published')
 			  )
 		), direct AS (
 			SELECT * FROM sessions WHERE is_direct
 		), baseline AS (
 			SELECT * FROM sessions WHERE NOT is_direct
+		), matches AS (
+			SELECT d.id AS direct_id, b.id AS baseline_id, d.starts_at,
+				d.title_key <> '' AND b.title_key = d.title_key AS by_title
+			FROM direct d
+			JOIN baseline b ON b.starts_at = d.starts_at
+			  AND (d.title_key <> '' AND b.title_key = d.title_key
+			    OR b.slug = 'bezkassira' AND b.external_id = NULLIF(d.bezkassira_activity_id, ''))
 		)
-		SELECT CASE WHEN EXISTS (
-				SELECT 1 FROM baseline b WHERE b.title_key <> '' AND b.title_key = d.title_key AND b.starts_at = d.starts_at
-			) THEN 'matched' ELSE 'direct_only' END,
+		SELECT CASE
+			WHEN EXISTS (SELECT 1 FROM matches m WHERE m.direct_id = d.id AND m.starts_at = d.starts_at AND m.by_title) THEN 'matched'
+			WHEN EXISTS (SELECT 1 FROM matches m WHERE m.direct_id = d.id AND m.starts_at = d.starts_at) THEN 'matched_ticket'
+			ELSE 'direct_only' END,
 			d.id, d.title, d.starts_at, d.venue, d.slug, d.price_missing, d.ticket_missing
 		FROM direct d
 		UNION ALL
 		SELECT 'aggregator_only', b.id, b.title, b.starts_at, b.venue, b.slug, b.price_missing, b.ticket_missing
 		FROM baseline b
 		WHERE EXISTS (SELECT 1 FROM direct d WHERE d.venue_id = b.venue_id)
-		  AND NOT EXISTS (
-			SELECT 1 FROM direct d WHERE d.title_key <> '' AND d.title_key = b.title_key AND d.starts_at = b.starts_at
-		  )
+		  AND NOT EXISTS (SELECT 1 FROM matches m WHERE m.baseline_id = b.id AND m.starts_at = b.starts_at)
 		ORDER BY 4, 1, 2`, sourceID, cityID, from, until)
 	if err != nil {
 		return nil, err

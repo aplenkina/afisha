@@ -135,7 +135,7 @@ func concertMetadata(meta *html.Node) concertCardMetadata {
 func minskConcertVenue(displayed string) (string, string) {
 	switch strings.ToLower(displayed) {
 	case "прайм холл, минск", "prime hall, минск":
-		return "Prime hall", "пр. Победителей, 65"
+		return primeHallVenue, primeHallAddress
 	case "мкск минск-арена, минск", "минск арена":
 		return hockeyVenue, "пр. Победителей, 111"
 	}
