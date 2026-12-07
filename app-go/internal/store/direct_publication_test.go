@@ -180,6 +180,11 @@ func TestDirectImportPublication(t *testing.T) {
 		additional := buildEvent("compare-extra", "Прямой показ", date.Add(time.Hour))
 		additional.Observation.ParallelDraft = true
 		save(directID, additional, true)
+		byTicket := buildEvent("compare-ticket", "Официальное название вечера", date.Add(3*time.Hour))
+		byTicket.Observation.ParallelDraft = true
+		const activityID = "993000111"
+		byTicket.Observation.BezKassiraActivityID = activityID
+		save(directID, byTicket, true)
 
 		addBaseline := func(event collector.Event) {
 			t.Helper()
@@ -193,13 +198,16 @@ func TestDirectImportPublication(t *testing.T) {
 		missing := buildEvent("baseline-missing", "Выступление только в агрегаторе", date.Add(2*time.Hour))
 		missing.VenueName = reference.VenueName
 		addBaseline(missing)
-		addBaseline(buildEvent("baseline-unrelated", "Площадка вне сверки", date.Add(3*time.Hour)))
+		alias := buildEvent("baseline-ticket", "Другое название того же вечера", date.Add(3*time.Hour))
+		alias.ExternalID = activityID
+		addBaseline(alias)
+		addBaseline(buildEvent("baseline-unrelated", "Площадка вне сверки", date.Add(4*time.Hour)))
 
-		rows, err := store.CompareDirect(ctx, prefix+"direct", date, date.Add(4*time.Hour))
-		if err != nil || len(rows) != 3 {
+		rows, err := store.CompareDirect(ctx, prefix+"direct", date, date.Add(5*time.Hour))
+		if err != nil || len(rows) != 4 {
 			t.Fatalf("comparison returned %+v, %v", rows, err)
 		}
-		for i, state := range []string{"matched", "direct_only", "aggregator_only"} {
+		for i, state := range []string{"matched", "direct_only", "aggregator_only", "matched_ticket"} {
 			if rows[i].State != state || !rows[i].PriceMissing || !rows[i].TicketMissing {
 				t.Fatalf("unexpected row %d: %+v", i, rows[i])
 			}

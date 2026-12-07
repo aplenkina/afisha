@@ -193,6 +193,28 @@ func main() {
 				return directvenue.NewArmyTheatre(src.Name, cityName, userAgentToken, client, minsk), nil
 			case "minskconcert":
 				return directvenue.NewMinskConcert(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "xcho-tour":
+				return directvenue.NewXchoTour(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "sova-tour":
+				return directvenue.NewSovaTour(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "jazzclub-minsk":
+				return directvenue.NewJazzClub(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "minsk-music-therapy":
+				return directvenue.NewMusicTherapy(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "nikamuza-minsk":
+				return directvenue.NewNikamuza(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "travel-minsk-city":
+				return directvenue.NewTravelMinsk(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "stigmata-tour-minsk":
+				return directvenue.NewStigmata(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "lida-tour-minsk":
+				return directvenue.NewLida(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "artel-vekarta-minsk":
+				return directvenue.NewArtel(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "vulitsa-ezha-minsk":
+				return directvenue.NewVulitsaEzha(src.Name, cityName, userAgentToken, client, minsk), nil
+			case "plushenko-minsk":
+				return directvenue.NewPlushenko(src.Name, cityName, userAgentToken, client, minsk), nil
 			case "minskmuseum":
 				return directvenue.NewMinskMuseum(src.Name, cityName, userAgentToken, client, minsk), nil
 			case "sportpalace-minsk":

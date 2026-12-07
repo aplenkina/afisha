@@ -18,6 +18,7 @@ var (
 	museumPoster  = regexp.MustCompile(`^/images/afisha_vystavka([0-9]{1,18})\.[a-z]+$`)
 	museumConcert = regexp.MustCompile(`(?i)концерт|музыкальный салон|музычныя сустрэчы|музыканта і кампазітара`)
 	museumPrice   = regexp.MustCompile(`(?i)^(?:входной билет|стоимость билета|уваходны білет|кошт білета):\s*([0-9]{1,6}(?:[.,][0-9]{2})?)\s*(?:бел\.\s+)?руб\.?(?:\s*\([^()]*\))?\.?$`)
+	museumBooking = regexp.MustCompile(`^\s*BK\.Widgets\.basket\(\{[^{}]*\},\s*\{[^{}]*\bactivity_id:\s*([1-9][0-9]{0,17})\s*\}\);?\s*$`)
 )
 
 type MinskMuseum struct {
@@ -104,11 +105,30 @@ func (c *MinskMuseum) readCard(card *html.Node, now time.Time, result *collector
 	event.Observation.DisplayedDate = displayedDate
 	event.Observation.PriceMin = event.PriceMin
 	event.Observation.PriceMax = event.PriceMax
+	event.Observation.BezKassiraActivityID = museumBookingID(card)
 	if notice := museumSoldOutNotice(card); notice != "" {
 		event.Observation.Status = collector.ObservedSoldOut
 		event.Observation.Notice = notice
 	}
 	updates.add(result, event)
+}
+
+func museumBookingID(card *html.Node) string {
+	var id string
+	for node := range card.Descendants() {
+		if node.Type != html.ElementNode || node.Data != "button" || !hasClass(node, "bk-button") {
+			continue
+		}
+		match := museumBooking.FindStringSubmatch(attribute(node, "onclick"))
+		if len(match) != 2 {
+			continue
+		}
+		if id != "" && id != match[1] {
+			return ""
+		}
+		id = match[1]
+	}
+	return id
 }
 
 func museumSingleTicketPrice(card *html.Node) (*string, *string) {

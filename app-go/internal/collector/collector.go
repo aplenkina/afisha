@@ -53,6 +53,7 @@ type Observation struct {
 	Title                  string     `json:"title,omitempty"`
 	DisplayedTitle         string     `json:"displayedTitle,omitempty"`
 	DisplayedAddress       string     `json:"displayedAddress,omitempty"`
+	BezKassiraActivityID   string     `json:"bezKassiraActivityId,omitempty"`
 	DraftsOnly             bool       `json:"-"`
 	ParallelDraft          bool       `json:"-"`
 	DirectSchedule         bool       `json:"directSchedule,omitempty"`

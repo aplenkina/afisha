@@ -46,6 +46,7 @@ func TestMinskMuseumKeepsBranchAndSkipsDateRanges(t *testing.T) {
   <h4>Адрес: пл. Свободы, 2А</h4>
   <h4>Время проведения:10 января 2027 г. в 17.00.</h4>
   <p><button onclick="TicketX.open('42')">Купить билет</button></p>
+  <p><button class="bk-button bk-button-green" onclick="BK.Widgets.basket({width: '90%', open_in: 'popup' },{form_only: 0, activity_id: 236061});">Купить билеты BezKassira.by</button></p>
   <p>Входной билет:<br>25,00 руб. (включает посещение выставки).</p>
 </div>
 <div class="vystavka">
@@ -64,6 +65,7 @@ func TestMinskMuseumKeepsBranchAndSkipsDateRanges(t *testing.T) {
 	if session.ExternalID != "42" || session.VenueName != "Минская городская ратуша" || session.Address != "пл. Свободы, 2А" ||
 		session.CategoryAlias != "concert" || session.StartsAt.Format(time.RFC3339) != "2027-01-10T17:00:00+03:00" ||
 		session.TicketURL != "" || !session.TicketUnchecked || session.Observation.VerifiedForPublication ||
+		session.Observation.BezKassiraActivityID != "236061" ||
 		session.PriceMin == nil || *session.PriceMin != "25.00" || session.PriceMax == nil || *session.PriceMax != "25.00" {
 		t.Fatalf("unexpected session: %+v", session)
 	}
