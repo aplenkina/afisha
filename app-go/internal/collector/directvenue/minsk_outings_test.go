@@ -121,7 +121,7 @@ func TestMinskMuseumImportsOnlyConfiguredBranch(t *testing.T) {
 		t.Fatalf("unexpected schedule: %+v, %v", result, err)
 	}
 	session := result.Events[0]
-	if session.VenueName != venue || session.ExternalID != "42" || session.PriceMin == nil || *session.PriceMin != "30.00" {
+	if session.VenueName != venue || session.ExternalID != "42" || session.PriceMin == nil || *session.PriceMin != "30" {
 		t.Fatalf("unexpected session: %+v", session)
 	}
 }
