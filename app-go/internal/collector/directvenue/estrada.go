@@ -62,8 +62,9 @@ func readEstradaCard(card *html.Node, now time.Time, result *collector.Result, u
 		return
 	}
 	category := "theatre"
-	genre := strings.ToLower(nodeText(findClass(card, "performance-author")))
-	if strings.Contains(genre, "концерт") || strings.Contains(genre, "караоке-шоу") || genre == "шоу-программа" {
+	genre := nodeText(findClass(card, "performance-author"))
+	genreLower := strings.ToLower(genre)
+	if strings.Contains(genreLower, "концерт") || strings.Contains(genreLower, "караоке-шоу") || genreLower == "шоу-программа" {
 		category = "concert"
 	}
 	for clock := range clocks.Descendants() {
@@ -77,6 +78,7 @@ func readEstradaCard(card *html.Node, now time.Time, result *collector.Result, u
 		// Calendar cards can repeat a performance URL and display several clocks per day.
 		id := sessionHash(path + "|" + start.Format(time.RFC3339))
 		event := stageEvent(id, title, path, venue, address, category, start)
+		event.Observation.Genre = genre
 		event.EndsAt = stageEnd(start, strings.TrimPrefix(nodeText(findClass(card, "performance-time")), "Продолжительность "))
 		updates.add(result, event)
 	}

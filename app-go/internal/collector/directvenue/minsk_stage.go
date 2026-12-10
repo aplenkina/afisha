@@ -57,7 +57,9 @@ func (c *StageCalendar) parse(body []byte, now time.Time, result collector.Resul
 	for i, event := range result.Events {
 		event.Slug = c.slug + "-" + event.ExternalID
 		event.SourceURL = c.origin + event.SourceURL
+		genre := event.Observation.Genre
 		event = c.observed(event, event.VenueName, now)
+		event.Observation.Genre = genre
 		event.Observation.PriceMin = event.PriceMin
 		event.Observation.PriceMax = event.PriceMax
 		result.Events[i] = event

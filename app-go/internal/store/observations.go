@@ -38,9 +38,11 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 	var eventID int
 	var eventStatus string
 	var previousJSON []byte
+	var savedPrice importedPrice
 	err := tx.QueryRow(ctx, `
-		SELECT id, status, import_observation FROM event WHERE source_id = $1 AND external_id = $2 FOR UPDATE`,
-		sourceID, e.ExternalID).Scan(&eventID, &eventStatus, &previousJSON)
+		SELECT id, status, import_observation, price_min::text, price_max::text, is_free
+		FROM event WHERE source_id = $1 AND external_id = $2 FOR UPDATE`,
+		sourceID, e.ExternalID).Scan(&eventID, &eventStatus, &previousJSON, &savedPrice.min, &savedPrice.max, &savedPrice.free)
 	adopted := false
 	if errors.Is(err, pgx.ErrNoRows) && e.LegacyExternalID != "" {
 		eventID, eventStatus, previousJSON, err = findLegacyImport(ctx, tx, sourceID, e)
@@ -119,11 +121,6 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 		}
 	}
 
-	encoded, err := json.Marshal(observation)
-	if err != nil {
-		return false, err
-	}
-
 	var venueID *int
 	if e.VenueName != "" {
 		id, err := ensureVenue(ctx, tx, cityID, e.VenueName, e.Address)
@@ -131,6 +128,31 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 			return false, err
 		}
 		venueID = &id
+	}
+	updateTicket := observation.HasConfirmedSession() && (e.PriceMin != nil || observation.SourceName == "CityDog" && e.IsFree)
+	updatePrice := updateTicket
+	if source == "estrada-theatre" && observation.DirectSchedule {
+		observation.PriceMin, observation.PriceMax, observation.PriceSource = e.PriceMin, e.PriceMax, nil
+		updatePrice = updatePrice || observation.HasConfirmedSession() && e.IsFree || savedPrice.isFallback(previous)
+		observedStart, _ := time.Parse(time.RFC3339, observation.StartsAt)
+		if e.Title != "" && venueID != nil && observation.HasConfirmedSession() &&
+			len(observation.Issues) == 0 &&
+			observedStart.Equal(e.StartsAt) && e.StartsAt.After(observation.CheckedAt) &&
+			e.PriceMin == nil && e.PriceMax == nil && !e.IsFree && savedPrice.canUseFallback(previous) {
+			price, priceSource, err := estradaFallbackPrice(ctx, tx, eventID, cityID, *venueID, e.StartsAt, observation)
+			if err != nil {
+				return false, err
+			}
+			if priceSource != nil {
+				observation.PriceMin, observation.PriceMax, observation.PriceSource = price.min, price.max, priceSource
+				e.PriceMin, e.PriceMax = price.min, price.max
+				updatePrice = true
+			}
+		}
+	}
+	encoded, err := json.Marshal(observation)
+	if err != nil {
+		return false, err
 	}
 	created := eventID == 0
 	if created {
@@ -156,10 +178,10 @@ func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID
 				price_min = CASE WHEN $5 THEN $4::numeric ELSE price_min END,
 				price_max = CASE WHEN $5 THEN $6::numeric ELSE price_max END,
 				is_free = CASE WHEN $5 THEN $8 ELSE is_free END,
-				ticket_url = CASE WHEN $5 AND NOT $9 THEN $7 ELSE ticket_url END,
+				ticket_url = CASE WHEN $10 AND NOT $9 THEN $7 ELSE ticket_url END,
 				updated_at = now()
 			WHERE id = $1`, eventID, encoded, observation.URL, e.PriceMin,
-			observation.HasConfirmedSession() && (e.PriceMin != nil || observation.SourceName == "CityDog" && e.IsFree), e.PriceMax, nullable(e.TicketURL), e.IsFree, e.TicketUnchecked)
+			updatePrice, e.PriceMax, nullable(e.TicketURL), e.IsFree, e.TicketUnchecked, updateTicket)
 		if err != nil {
 			return false, err
 		}
