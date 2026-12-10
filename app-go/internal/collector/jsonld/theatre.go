@@ -63,6 +63,7 @@ func (c *TheatreCalendar) parse(body []byte, now time.Time, result collector.Res
 	until := now.AddDate(0, 0, 14)
 	var lastDay time.Time
 	found := false
+	details := theatreSessionDetailsByID(body)
 	byID := map[string]collector.Event{}
 	var order []string
 	for _, script := range ldJSON.FindAllSubmatch(body, -1) {
@@ -83,6 +84,10 @@ func (c *TheatreCalendar) parse(body []byte, now time.Time, result collector.Res
 			if !valid {
 				result.Stats.Broken++
 				continue
+			}
+			if !event.StartsAt.IsZero() {
+				details[event.ExternalID].apply(&event)
+				start = event.StartsAt
 			}
 			if !start.IsZero() {
 				if start.Before(now) {

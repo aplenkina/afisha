@@ -51,3 +51,33 @@ func TestTheatreCalendarSessionIdentityAndStatus(t *testing.T) {
 		t.Fatalf("explicit cancellation was lost: %+v", cancelled)
 	}
 }
+
+func TestTheatreCalendarUsesPublicTicketInventory(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	source := NewTheatreCalendar("Театр", "", nil)
+	// The second session is present in the page data with a different time.
+	const inventory = `<script type="application/json" id="__NUXT_DATA__">[
+		["ShallowReactive",1], {"data":18}, {"afisha-all-sessions-v5":3}, {"data":4}, [5,15],
+		{"id":6,"date_time":7,"time_str":8,"is_sale_open":9,"available_tickets":10,"min_price":11,"max_price":12},
+		500,"2026-12-02T16:00:10Z","19:00",true,0,3500,4500,null,null,
+		{"id":16,"date_time":17,"time_str":8,"is_sale_open":9,"available_tickets":10,"min_price":11,"max_price":12},
+		501,"2026-12-04T16:00:10Z",["ShallowReactive",2]
+	]</script>`
+	first := theatreFixture("500", "2026-12-02T19:00:10+03:00", "2026-12-02T21:00:10+03:00", "EventScheduled", "InStock")
+	second := theatreFixture("501", "2026-12-03T19:00:00+03:00", "2026-12-03T21:00:00+03:00", "EventScheduled", "InStock")
+	body := []byte(`<script type="application/ld+json">{"@graph":[` + first + "," + second + `]}</script>` + inventory)
+	result, err := source.parse(body, now, collector.Result{})
+	if err != nil || len(result.Events) != 2 || result.Stats.Broken != 0 {
+		t.Fatalf("unexpected result: %+v, %v", result, err)
+	}
+	soldOut, unchanged := result.Events[0], result.Events[1]
+	if soldOut.Observation.Status != collector.ObservedSoldOut || soldOut.Observation.Availability != "https://schema.org/SoldOut" ||
+		soldOut.StartsAt.Format(time.RFC3339) != "2026-12-02T19:00:00+03:00" || soldOut.Observation.StartsAt != soldOut.StartsAt.Format(time.RFC3339) ||
+		soldOut.EndsAt == nil || soldOut.Observation.EndsAt != "2026-12-02T21:00:00+03:00" ||
+		soldOut.PriceMax == nil || *soldOut.PriceMax != "45.00" || soldOut.Observation.PriceMax != soldOut.PriceMax {
+		t.Fatalf("unexpected sold-out session: %+v, %+v", soldOut, soldOut.Observation)
+	}
+	if unchanged.Observation.Status != collector.ObservedScheduled || unchanged.PriceMax != nil {
+		t.Fatalf("mismatched inventory affected session: %+v, %+v", unchanged, unchanged.Observation)
+	}
+}

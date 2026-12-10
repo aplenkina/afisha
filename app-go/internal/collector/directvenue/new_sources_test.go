@@ -16,11 +16,17 @@ func TestMusicalCalendar(t *testing.T) {
 <td><a href="/other">Другой спектакль</a></td><td>Отменён</td></tr>
 <tr><td><strong>4</strong><br>начало: 19.00</td><td></td>
 <td><p><strong>Ах, этот вечер!</strong><br>концерт, посвящённый театру</p><a href="https://tce.by/shows.html?data=43">Билеты</a></td><td></td></tr>
+<tr><td><strong>5</strong><br>начало: 11.00</td><td></td>
+<td><p><strong>В. Баскин, Е. Муравьёв<br>Снегурочка</strong><br>мюзикл в одном действии</p>
+<p><a href="https://tce.by/shows.html?base=theatre&amp;data=44">Билеты</a></p></td><td><img alt="премьера"></td></tr>
+<tr><td><strong>5</strong><br>начало: 14.00</td><td></td>
+<td><p><strong>В. Баскин, Е. Муравьёв<br>Снегурочка</strong><br>мюзикл в одном действии</p>
+<p><a href="https://tce.by/shows.html?base=theatre&amp;data=45">Билеты</a></p></td><td></td></tr>
 </table></li></ul>`
 	loc := time.FixedZone("Minsk", 3*60*60)
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, loc)
 	result, err := NewMusical("Музыкальный театр", "Минск", "", nil, loc).parse([]byte(body), now, collector.Result{})
-	if err != nil || len(result.Events) != 2 || result.Stats.Broken != 1 {
+	if err != nil || len(result.Events) != 4 || result.Stats.Broken != 1 {
 		t.Fatalf("unexpected listing: %+v, error %v", result, err)
 	}
 	event := result.Events[0]
@@ -31,6 +37,13 @@ func TestMusicalCalendar(t *testing.T) {
 	}
 	if concert := result.Events[1]; concert.Title != "Ах, этот вечер!" || concert.SourceURL != "https://musicaltheatre.by/afisha" {
 		t.Fatalf("unexpected concert without a separate announcement page: %+v", concert)
+	}
+
+	first, second := result.Events[2], result.Events[3]
+	if first.Title != "Снегурочка" || second.Title != first.Title || first.SourceURL != "https://musicaltheatre.by/afisha" ||
+		first.ExternalID == second.ExternalID || first.TicketURL == second.TicketURL ||
+		first.StartsAt.Hour() != 11 || second.StartsAt.Hour() != 14 {
+		t.Fatalf("unlinked performances were not imported separately: %+v, %+v", first, second)
 	}
 }
 

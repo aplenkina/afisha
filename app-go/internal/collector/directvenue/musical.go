@@ -18,8 +18,9 @@ import (
 const musicalName = "Белорусский государственный музыкальный театр"
 
 var (
-	musicalTime  = regexp.MustCompile(`(?i)начало\s*:\s*([0-9]{1,2})[.:]([0-9]{2})`)
-	russianMonth = map[string]time.Month{
+	musicalTime          = regexp.MustCompile(`(?i)начало\s*:\s*([0-9]{1,2})[.:]([0-9]{2})`)
+	musicalUnlinkedGenre = regexp.MustCompile(`(?i)^(?:мюзикл|(?:праздничный )?концерт)(?:[[:space:],]|$)`)
+	russianMonth         = map[string]time.Month{
 		"январь": time.January, "февраль": time.February, "март": time.March, "апрель": time.April,
 		"май": time.May, "июнь": time.June, "июль": time.July, "август": time.August,
 		"сентябрь": time.September, "октябрь": time.October, "ноябрь": time.November, "декабрь": time.December,
@@ -185,7 +186,7 @@ func (s *Musical) musicalEvent(cell *html.Node, start, now time.Time) (collector
 		}
 	}
 	if path == "" && ticketID != "" {
-		if label := musicalConcertTitle(cell); label != "" {
+		if label := musicalUnlinkedTitle(cell); label != "" {
 			title, path = label, s.path
 		}
 	}
@@ -218,20 +219,30 @@ func musicalTicket(cell *html.Node) (raw string, id string) {
 	return raw, id
 }
 
-func musicalConcertTitle(cell *html.Node) string {
-	label := findElement(cell, "strong")
-	if label == nil {
-		return ""
-	}
-	for sibling := label.NextSibling; sibling != nil; sibling = sibling.NextSibling {
-		if sibling.Type != html.TextNode || strings.TrimSpace(sibling.Data) == "" {
+func musicalUnlinkedTitle(cell *html.Node) string {
+	for label := range cell.Descendants() {
+		if label.Type != html.ElementNode || label.Data != "strong" {
 			continue
 		}
-		description := strings.ToLower(strings.TrimSpace(sibling.Data))
-		if strings.HasPrefix(description, "концерт,") || strings.HasPrefix(description, "концерт ") {
-			return nodeText(label)
+		for sibling := label.NextSibling; sibling != nil; sibling = sibling.NextSibling {
+			if sibling.Type != html.TextNode || strings.TrimSpace(sibling.Data) == "" {
+				continue
+			}
+			if musicalUnlinkedGenre.MatchString(strings.TrimSpace(sibling.Data)) {
+				// The theatre may put the authors on a separate line in the same label.
+				var title strings.Builder
+				for node := range label.Descendants() {
+					switch {
+					case node.Type == html.ElementNode && node.Data == "br":
+						title.Reset()
+					case node.Type == html.TextNode:
+						title.WriteString(node.Data)
+					}
+				}
+				return strings.Join(strings.Fields(title.String()), " ")
+			}
+			break
 		}
-		break
 	}
 	return ""
 }
