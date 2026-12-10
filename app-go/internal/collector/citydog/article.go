@@ -82,7 +82,7 @@ func parseArticle(page []byte, address, city string, now time.Time) ([]collector
 			}
 		case "ul":
 			first := firstListItem(n)
-			if b.facts == nil && first != nil && dateLine.MatchString(strings.ToLower(nodeText(first))) {
+			if b.facts == nil && first != nil && dateLine.MatchString(splitArticleDates(nodeText(first))[0]) {
 				b.facts = n
 			}
 		case "p":
@@ -106,13 +106,17 @@ func parseArticle(page []byte, address, city string, now time.Time) ([]collector
 			}
 			continue
 		}
-		e, ok := b.event(address, city, published.In(now.Location()), now)
-		if !ok {
+		showings := b.events(address, city, published.In(now.Location()), now)
+		if len(showings) == 0 {
 			broken++
-		} else if !e.StartsAt.After(now) {
-			past++
-		} else {
-			events = append(events, e)
+			continue
+		}
+		for _, e := range showings {
+			if !e.StartsAt.After(now) {
+				past++
+			} else {
+				events = append(events, e)
+			}
 		}
 	}
 	if len(events)+past+broken == 0 {
@@ -121,7 +125,7 @@ func parseArticle(page []byte, address, city string, now time.Time) ([]collector
 	return events, past, broken
 }
 
-func (b eventBlock) event(address, city string, published, now time.Time) (collector.Event, bool) {
+func (b eventBlock) events(address, city string, published, now time.Time) []collector.Event {
 	var lines []*html.Node
 	for n := range b.facts.ChildNodes() {
 		if n.Data == "li" {
@@ -129,34 +133,39 @@ func (b eventBlock) event(address, city string, published, now time.Time) (colle
 		}
 	}
 	if len(lines) < 3 || b.heading == "" {
-		return collector.Event{}, false
+		return nil
 	}
 	date := nodeText(lines[0])
-	start := eventDate(strings.ToLower(date), published)
+	var starts []time.Time
+	for _, part := range splitArticleDates(date) {
+		start := eventDate(part, published)
+		if start.IsZero() {
+			return nil
+		}
+		starts = append(starts, start)
+	}
 	place := venueLine.FindStringSubmatch(nodeText(lines[1]))
-	if start.IsZero() || place == nil {
-		return collector.Event{}, false
+	if place == nil {
+		return nil
 	}
 
 	title, category := b.titleAndCategory()
 	if utf8.RuneCountInString(title) > 255 || utf8.RuneCountInString(place[1]) > 255 || utf8.RuneCountInString(place[2]) > 255 {
-		return collector.Event{}, false
+		return nil
 	}
 	identity := b.instagram
 	if identity == "" {
 		identity = address + "#" + strings.ToLower(b.heading)
 	}
-	hash := sha256.Sum256([]byte(identity))
-	id := fmt.Sprintf("%x", hash[:16])
 	price := nodeText(lines[2])
 	min, max, free := parsePrice(price)
 	e := collector.Event{
-		ExternalID: id, Slug: "citydog-" + id, Title: title, SourceURL: address,
+		Title: title, SourceURL: address,
 		CityHints: []string{city}, CategoryAlias: category, VenueName: place[1], Address: place[2],
-		StartsAt: start, PriceMin: min, PriceMax: max, IsFree: free,
+		PriceMin: min, PriceMax: max, IsFree: free,
 		Observation: &collector.Observation{
 			SourceName: "CityDog", OriginalURL: b.instagram, URL: address, CheckedAt: now,
-			Status: collector.ObservedScheduled, StartsAt: start.Format(time.RFC3339), Title: title,
+			Status: collector.ObservedScheduled, Title: title,
 			DisplayedTitle: b.heading, DisplayedDate: date, DisplayedPrice: price, Venue: place[1], Address: place[2],
 			PriceMin: min, PriceMax: max, Issues: []string{"Сверьте анонс с организатором перед публикацией."},
 		},
@@ -173,7 +182,27 @@ func (b eventBlock) event(address, city string, published, now time.Time) (colle
 			}
 		}
 	}
-	return e, true
+	showings := make([]collector.Event, 0, len(starts))
+	for i, start := range starts {
+		sessionIdentity := identity
+		if i > 0 {
+			sessionIdentity += "|" + start.Format(time.RFC3339)
+		}
+		hash := sha256.Sum256([]byte(sessionIdentity))
+		showing := e
+		showing.ExternalID = fmt.Sprintf("%x", hash[:16])
+		showing.Slug = "citydog-" + showing.ExternalID
+		showing.StartsAt = start
+		observation := *e.Observation
+		observation.StartsAt = start.Format(time.RFC3339)
+		showing.Observation = &observation
+		showings = append(showings, showing)
+	}
+	return showings
+}
+
+func splitArticleDates(value string) []string {
+	return strings.Split(strings.ReplaceAll(strings.ToLower(value), " і ", " и "), " и ")
 }
 
 func (b eventBlock) titleAndCategory() (string, string) {

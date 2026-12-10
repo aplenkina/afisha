@@ -31,6 +31,14 @@ func TestParseArticle(t *testing.T) {
 	if len(changed) != 1 || changed[0].ExternalID != e.ExternalID {
 		t.Fatalf("correcting the time changed the event identity: %+v", changed)
 	}
+
+	showings, past, broken := parseArticle(page("2 студзеня, 17:00 і 3 студзеня, 18:30."), address, "Минск", now)
+	if len(showings) != 2 || past+broken != 0 || showings[0].ExternalID != e.ExternalID ||
+		showings[1].ExternalID == e.ExternalID ||
+		showings[1].Observation.StartsAt != "2027-01-03T18:30:00+03:00" {
+		t.Fatalf("multiple showings: events=%+v past=%d broken=%d", showings, past, broken)
+	}
+
 	if got, past, broken := parseArticle(page("2 января, 12:00."), address, "Минск", now); len(got) != 0 || past != 1 || broken != 0 {
 		t.Fatalf("past session: events=%v past=%d broken=%d", got, past, broken)
 	}

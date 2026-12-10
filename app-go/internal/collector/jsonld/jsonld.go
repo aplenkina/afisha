@@ -3,6 +3,7 @@
 package jsonld
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -131,6 +132,7 @@ func (c *Collector) Collect(ctx context.Context) (collector.Result, error) {
 					if ctx.Err() != nil {
 						return res, ctx.Err()
 					}
+					res.Stats.DetailsFailed++
 					c.log.Warn("карточка не загрузилась", "source", c.slug, "page", path, "err", err)
 					continue
 				}
@@ -302,6 +304,14 @@ func parseEvents(page []byte, now time.Time, cfg Config, categoryAlias string) (
 func eventNodes(nodes []json.RawMessage) []json.RawMessage {
 	var out []json.RawMessage
 	for _, node := range nodes {
+		node = bytes.TrimSpace(node)
+		if len(node) > 0 && node[0] == '[' {
+			var items []json.RawMessage
+			if json.Unmarshal(node, &items) == nil {
+				out = append(out, eventNodes(items)...)
+				continue
+			}
+		}
 		out = append(out, node)
 		var wrapper struct {
 			MainEntity json.RawMessage `json:"mainEntity"`
@@ -316,7 +326,8 @@ func eventNodes(nodes []json.RawMessage) []json.RawMessage {
 			out = append(out, eventNodes([]json.RawMessage{wrapper.MainEntity})...)
 		}
 		for _, item := range wrapper.Items {
-			if len(item.Item) > 0 {
+			// Breadcrumbs and other lists may link to pages without embedding an event.
+			if len(item.Item) > 0 && item.Item[0] == '{' {
 				out = append(out, item.Item)
 			}
 		}
