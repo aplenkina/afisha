@@ -12,17 +12,20 @@ import (
 	"time"
 
 	"afisha/internal/collector"
+	"afisha/internal/collector/jsonld"
 
 	"github.com/temoto/robotstxt"
 	"golang.org/x/net/html"
 )
 
 const sportPalaceVenue = "Дворец спорта"
+const sportPalaceAddress = "пр-т Победителей, 4"
 const sportSitemapPath = "/sitemap-xml"
 
 var (
 	sportPath       = regexp.MustCompile(`^/afisha/anonsy/([0-9]{1,18})-[a-z0-9-]+$`)
 	sportDate       = regexp.MustCompile(`(?i)^([0-9]{1,2}) ([а-яё]+) ([0-9]{4}),\s*([0-9]{1,2}:[0-9]{2})$`)
+	sportTicketPath = regexp.MustCompile(`^/(?:ru/event|bilety-na-[a-z-]+)/([a-z0-9-]+)/?$`)
 	sportTicketDate = regexp.MustCompile(`-([0-9]{1,2})-([a-z]+)-([0-9]{4})(?:-[0-9]+)?/?$`)
 	latinMonth      = [...]string{"", "yanvarya", "fevralya", "marta", "aprelya", "maya", "iyunya", "iyulya", "avgusta", "sentyabrya", "oktyabrya", "noyabrya", "dekabrya"}
 )
@@ -94,7 +97,7 @@ func (c *SportPalace) readListing(ctx context.Context, body []byte, now time.Tim
 			result.Stats.Broken++
 			continue
 		}
-		if announcement.date.Before(today) {
+		if announcement.date.Before(today.AddDate(0, 0, -stageWindowDays)) {
 			result.Stats.Past++
 			continue
 		}
@@ -175,33 +178,80 @@ func (c *SportPalace) readDetail(ctx context.Context, announcement sportAnnounce
 		result.Stats.Broken++
 		return
 	}
-	if !announcement.date.IsZero() && start.Format(time.DateOnly) != announcement.date.Format(time.DateOnly) {
-		result.Stats.Broken++
-		return
-	}
-	if !inStageWindow(start, now, &result.Stats) {
-		return
-	}
 	title := announcement.title
 	if title == "" {
 		title = nodeText(findElement(findClass(root, "page-header-title"), "h1"))
 	}
+	ticket := attribute(findElement(findClass(panel, "announcement__ticket--by"), "a"), "href")
+	event := collector.Event{
+		ExternalID: announcement.id, Slug: c.slug + "-" + announcement.id, Title: title,
+		SourceURL: detailURL, TicketURL: sportTicket(ticket, start),
+		CategoryAlias: palaceCategory(title), VenueName: sportPalaceVenue,
+		Address: sportPalaceAddress, StartsAt: start,
+	}
+	event.PriceMin, event.PriceMax = concertPrice(values["money.svg"])
+	var status, statusURL string
+	if !announcement.date.IsZero() && start.Format(time.DateOnly) != announcement.date.Format(time.DateOnly) {
+		if start.Before(now) && !announcement.date.AddDate(0, 0, 1).After(now) {
+			result.Stats.Past++
+			return
+		}
+		seller, sellerStatus, ok := c.confirmDate(ctx, ticket, event, announcement.date, result)
+		if !ok {
+			return
+		}
+		event.StartsAt, event.EndsAt, event.TicketURL = seller.StartsAt, seller.EndsAt, seller.TicketURL
+		event.PriceMin, event.PriceMax, event.IsFree = seller.PriceMin, seller.PriceMax, seller.IsFree
+		status, statusURL = sellerStatus, seller.TicketURL
+	}
+	if !inStageWindow(event.StartsAt, now, &result.Stats) {
+		return
+	}
 	if title == "" {
 		result.Stats.Broken++
 		return
 	}
-	ticket := findElement(findClass(panel, "announcement__ticket--by"), "a")
-	event := collector.Event{
-		ExternalID: announcement.id, Slug: c.slug + "-" + announcement.id, Title: title,
-		SourceURL: detailURL, TicketURL: sportTicket(attribute(ticket, "href"), start),
-		CategoryAlias: palaceCategory(announcement.title), VenueName: sportPalaceVenue,
-		Address: "пр-т Победителей, 4", StartsAt: start,
-	}
-	event.PriceMin, event.PriceMax = concertPrice(values["money.svg"])
 	event = c.observed(event, sportPalaceVenue, now)
+	event.Observation.DisplayedTitle = title
+	if status != "" {
+		event.Observation.Status = status
+		event.Observation.StatusURL = statusURL
+	}
 	event.Observation.PriceMin = event.PriceMin
 	event.Observation.PriceMax = event.PriceMax
 	updates.add(result, event)
+}
+
+// confirmDate uses the linked seller card when the two venue dates disagree.
+func (c *SportPalace) confirmDate(ctx context.Context, raw string, event collector.Event, listingDate time.Time, result *collector.Result) (collector.Event, string, bool) {
+	const origin = "https://ticketpro.by"
+	link := sportTicketLink(raw)
+	if link == nil {
+		result.Stats.Broken++
+		return collector.Event{}, "", false
+	}
+	slug := sportTicketPath.FindStringSubmatch(link.Path)[1]
+	path := "/ru/event/" + slug
+	seller := listingSource{origin: origin, path: path, client: c.client, agent: c.agent}
+	page, err := seller.load(ctx, &result.Stats)
+	if err != nil {
+		result.Stats.DetailsFailed++
+		return collector.Event{}, "", false
+	}
+	confirmed, status, err := jsonld.ParseLinkedTicket(page, origin+path)
+	date := confirmed.StartsAt.In(c.location).Format(time.DateOnly)
+	if err != nil || len(confirmed.CityHints) == 0 || !strings.EqualFold(confirmed.CityHints[0], c.city) ||
+		!strings.EqualFold(confirmed.VenueName, event.VenueName) || !strings.EqualFold(confirmed.Address, event.Address) ||
+		sportTitleKey(event.Title) == "" || sportTitleKey(confirmed.Title) != sportTitleKey(event.Title) ||
+		(date != listingDate.Format(time.DateOnly) && date != event.StartsAt.Format(time.DateOnly)) {
+		result.Stats.Broken++
+		return collector.Event{}, "", false
+	}
+	return confirmed, status, true
+}
+
+func sportTitleKey(title string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.Join(strings.Fields(title), " ")), "концерт ")
 }
 
 func sportStart(value string, location *time.Location) time.Time {
@@ -237,9 +287,8 @@ func sportTicket(raw string, start time.Time) string {
 	if ticket := stageTicketURL(raw); ticket != "" {
 		return ticket
 	}
-	link, err := url.Parse(raw)
-	if err != nil || link.Scheme != "https" || link.User != nil ||
-		(link.Host != "www.ticketpro.by" && link.Host != "ticketpro.by") || !strings.HasPrefix(link.Path, "/bilety-na-") {
+	link := sportTicketLink(raw)
+	if link == nil {
 		return ""
 	}
 	if date := sportTicketDate.FindStringSubmatch(link.Path); len(date) == 4 {
@@ -249,4 +298,13 @@ func sportTicket(raw string, start time.Time) string {
 		}
 	}
 	return link.String()
+}
+
+func sportTicketLink(raw string) *url.URL {
+	link, err := url.Parse(raw)
+	if err != nil || link.Scheme != "https" || link.User != nil ||
+		(link.Host != "www.ticketpro.by" && link.Host != "ticketpro.by") || !sportTicketPath.MatchString(link.Path) {
+		return nil
+	}
+	return link
 }

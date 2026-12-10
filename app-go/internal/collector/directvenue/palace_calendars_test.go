@@ -58,9 +58,46 @@ func TestSportPalaceRejectsConflictingCalendarDateAndTicketDate(t *testing.T) {
 		t.Fatalf("unexpected session: %+v", session)
 	}
 	pages[origin+"/afisha/anonsy"] = strings.Replace(listing, "09.12.2026", "11.12.2026", 1)
+	pages[origin+"/afisha/anonsy/42-concert"] = strings.Replace(details, "09-oktyabrya", "11-dekabrya", 1)
+	const ticket = "https://ticketpro.by/ru/event/koncert-11-dekabrya-2026"
+	const seller = `<script type="application/ld+json">{
+		"@type":"Event", "url":"https://ticketpro.by/ru/event/koncert-11-dekabrya-2026",
+		"name":"Группы", "startDate":"2026-12-11T19:30:00", "endDate":"2026-12-11T21:30:00",
+		"eventStatus":"https://schema.org/EventScheduled",
+		"location":{"name":"Дворец спорта","address":{"streetAddress":"пр-т Победителей, 4","addressLocality":"Минск"}},
+		"offers":{"price":90,"priceCurrency":"BYN"}
+	}</script>`
+	pages[ticket] = seller
 	result, err = source.collect(context.Background(), now)
-	if err != nil || len(result.Events) != 0 || result.Stats.Broken != 1 {
-		t.Fatalf("conflicting date was accepted: %+v, %v", result, err)
+	if err != nil || len(result.Events) != 1 || result.Stats.Broken != 0 {
+		t.Fatalf("confirmed session missing: %+v, %v", result, err)
+	}
+	session = result.Events[0]
+	if session.ExternalID != "42" || session.StartsAt.Format(time.RFC3339) != "2026-12-11T19:30:00+03:00" ||
+		session.EndsAt == nil || session.EndsAt.Hour() != 21 || session.TicketURL != ticket ||
+		session.Observation.StatusURL != ticket || session.Observation.DisplayedTitle != "Концерт группы" ||
+		session.PriceMin == nil || *session.PriceMin != "90" {
+		t.Fatalf("unexpected confirmed session: %+v", session)
+	}
+
+	for _, test := range []struct{ name, old, replacement string }{
+		{"unconfirmed date", "2026-12-11T19:30", "2026-12-13T19:30"},
+		{"unrelated title", "Группы", "Другого артиста"},
+		{"wrong venue", "Дворец спорта", "Другая площадка"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pages[ticket] = strings.Replace(seller, test.old, test.replacement, 1)
+			result, err := source.collect(context.Background(), now)
+			if err != nil || len(result.Events) != 0 || result.Stats.Broken != 1 {
+				t.Fatalf("conflicting date was accepted: %+v, %v", result, err)
+			}
+		})
+	}
+
+	delete(pages, ticket)
+	result, err = source.collect(context.Background(), now)
+	if err != nil || len(result.Events) != 0 || result.Stats.DetailsFailed != 1 {
+		t.Fatalf("unavailable seller was treated as successful: %+v, %v", result, err)
 	}
 }
 
