@@ -174,10 +174,20 @@ func (b *BezKassira) collect(ctx context.Context, recent bool) (collector.Result
 				if status.Code == http.StatusForbidden {
 					return res, err
 				}
-				if canBeWithdrawn(id) && sameOrigin && bezCardID(final.Path) == id &&
+				if sameOrigin && bezCardID(final.Path) == id &&
 					(status.Code == http.StatusNotFound || status.Code == http.StatusGone) {
-					withdrawn[id] = path
-					continue
+					if paths[path] {
+						if event := b.cancelledErrorCard(base, final.EscapedPath(), body); event != nil {
+							seen[id] = true
+							res.Events = append(res.Events, *event)
+							b.log.Info("BezKassira подтвердила отмену на странице ошибки", "page", path, "status", status.Code)
+							continue
+						}
+					}
+					if canBeWithdrawn(id) {
+						withdrawn[id] = path
+						continue
+					}
 				}
 			}
 			res.Stats.DetailsFailed++
@@ -232,6 +242,20 @@ func (b *BezKassira) collect(ctx context.Context, recent bool) (collector.Result
 		return res, errors.New("не загрузилась ни одна карточка BezKassira")
 	}
 	return res, nil
+}
+
+// BezKassira can return an HTTP error while keeping a cancellation notice
+// and the original event metadata on the same card.
+func (b *BezKassira) cancelledErrorCard(base *url.URL, path string, body []byte) *collector.Event {
+	notice := bezText(bezNotice, body)
+	if bezStatus("", "", notice) != collector.ObservedCancelled {
+		return nil
+	}
+	event, err := b.parseCard(base, path, body, true, time.Now())
+	if err != nil || event == nil || !strings.HasSuffix(event.Observation.SourceStatus, "EventCancelled") {
+		return nil
+	}
+	return event
 }
 
 func (b *BezKassira) unavailable(path, reason string) collector.Event {

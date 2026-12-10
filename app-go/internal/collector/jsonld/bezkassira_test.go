@@ -197,3 +197,47 @@ func TestBezKassiraWithdrawnCardsDoNotDegradeImport(t *testing.T) {
 		})
 	}
 }
+
+func TestBezKassiraConfirmsCancellationOnHTTP404(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			fmt.Fprint(w, "User-agent: *")
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `<div class="notify-transfer-cancel">Мероприятие отменено</div>`)
+		status, eventPath := "https://schema.org/EventCancelled", r.URL.Path
+		switch r.URL.Path {
+		case "/notice-only-22/":
+			status = "EventScheduled"
+		case "/another-event-33/":
+			eventPath = "/different-44/"
+		}
+		fmt.Fprintf(w, `<script type="application/ld+json">
+			{"@type":"Event","url":"http://%s%s","eventStatus":"%s"}
+		</script>`, r.Host, eventPath, status)
+	}))
+	defer server.Close()
+	c := NewBezKassira("BezKassira", server.URL, "Минск", Config{},
+		fetch.New("test", 0), "test", slog.New(slog.NewTextHandler(io.Discard, nil)),
+		func(context.Context, bool) ([]collector.KnownEventCard, error) {
+			return []collector.KnownEventCard{
+				{URL: server.URL + "/cancelled-11/"},
+				{URL: server.URL + "/notice-only-22/"},
+				{URL: server.URL + "/another-event-33/"},
+			}, nil
+		})
+	result, err := c.CollectRecent(context.Background())
+	if err != nil || len(result.Events) != 3 || result.Stats.DetailsFailed != 2 || result.Stats.Withdrawn != 0 {
+		t.Fatalf("collection returned %+v, %v", result, err)
+	}
+	for _, event := range result.Events {
+		want := collector.ObservedUnavailable
+		if event.ExternalID == "11" {
+			want = collector.ObservedCancelled
+		}
+		if event.Observation.Status != want || event.Title != "" {
+			t.Fatalf("card %s has status %q, want %q", event.ExternalID, event.Observation.Status, want)
+		}
+	}
+}
