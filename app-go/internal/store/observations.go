@@ -13,24 +13,34 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// KnownEventURLs keeps published and draft cards under observation even after they leave the listing.
-func (s *Store) KnownEventURLs(ctx context.Context, sourceID int, recent bool) ([]string, error) {
+// KnownEventCards keeps cards under observation after they leave the listing.
+func (s *Store) KnownEventCards(ctx context.Context, sourceID int, recent bool) ([]collector.KnownEventCard, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT COALESCE(e.import_observation->>'url', e.source_url)
+		SELECT COALESCE(e.import_observation->>'url', e.source_url),
+			CASE WHEN COALESCE(e.import_observation->>'status', '') NOT IN ('postponed', 'review')
+				THEN schedule.last_session_end END
 		FROM event e
+		CROSS JOIN LATERAL (
+			SELECT max(COALESCE(se.ends_at, se.starts_at)) AS last_session_end,
+				max(COALESCE(se.ends_at, se.starts_at)) FILTER (
+					WHERE NOT $2 OR se.starts_at <= now() + interval '48 hours'
+				) AS last_session_end_in_scope
+			FROM event_session se WHERE se.event_id = e.id
+		) schedule
 		WHERE e.source_id = $1 AND e.source_url IS NOT NULL
 		  AND e.status IN ('draft', 'published', 'duplicate')
-		  AND (EXISTS (
-			SELECT 1 FROM event_session se WHERE se.event_id = e.id
-			  AND COALESCE(se.ends_at, se.starts_at) >= now() - interval '1 day'
-			  AND (NOT $2 OR se.starts_at <= now() + interval '48 hours')
-		  ) OR (NOT $2 AND e.import_observation->>'status' IN ('postponed', 'review')
-			AND e.created_at >= now() - interval '1 year'))
+		  AND (schedule.last_session_end_in_scope >= now() - interval '1 day'
+			OR (NOT $2 AND e.import_observation->>'status' IN ('postponed', 'review')
+				AND e.created_at >= now() - interval '1 year'))
 		ORDER BY e.id`, sourceID, recent)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (collector.KnownEventCard, error) {
+		var card collector.KnownEventCard
+		err := row.Scan(&card.URL, &card.LastSessionEnd)
+		return card, err
+	})
 }
 
 func (s *Store) saveObservation(ctx context.Context, tx pgx.Tx, sourceID, cityID, categoryID int, source string, e collector.Event, title eventtitle.Title) (bool, error) {

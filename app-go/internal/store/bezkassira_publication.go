@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"afisha/internal/collector"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -43,8 +45,8 @@ func applyBezKassiraDecision(ctx context.Context, tx pgx.Tx, eventID int) (strin
 	return decision, nil
 }
 
-// DraftBezKassiraURLs selects only previously imported, upcoming draft cards for the batch recheck.
-func (s *Store) DraftBezKassiraURLs(ctx context.Context, sourceID int) ([]string, error) {
+// DraftBezKassiraCards selects only previously imported, upcoming draft cards for the batch recheck.
+func (s *Store) DraftBezKassiraCards(ctx context.Context, sourceID int) ([]collector.KnownEventCard, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT e.import_observation->>'url' AS url
 		FROM event e WHERE e.source_id = $1 AND e.status = 'draft'
@@ -55,7 +57,11 @@ func (s *Store) DraftBezKassiraURLs(ctx context.Context, sourceID int) ([]string
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (collector.KnownEventCard, error) {
+		var card collector.KnownEventCard
+		err := row.Scan(&card.URL)
+		return card, err
+	})
 }
 
 // PublishBezKassiraDrafts also runs in a rolled-back transaction so the preview accounts

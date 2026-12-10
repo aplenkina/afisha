@@ -138,6 +138,9 @@ func (s Summary) writeSource(b *strings.Builder, r SourceReport, loc *time.Locat
 	}
 
 	writePages(b, r.Stats)
+	if r.Stats.Withdrawn > 0 {
+		fmt.Fprintf(b, "  Сняты с афиши после сеанса: %d\n", r.Stats.Withdrawn)
+	}
 
 	if dropped := r.Stats.Past + r.Stats.NoCategory + r.Stats.Broken; dropped > 0 {
 		fmt.Fprintf(b, "  Отброшено на сайте: прошедших — %d, из разделов без категории — %d, нечитаемых блоков — %d\n",

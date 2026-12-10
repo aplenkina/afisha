@@ -81,6 +81,12 @@ func (o Observation) HasConfirmedSession() bool {
 	return o.Status == ObservedScheduled || o.Status == ObservedSoldOut
 }
 
+// KnownEventCard is a previously imported card with the latest known end of its schedule.
+type KnownEventCard struct {
+	URL            string
+	LastSessionEnd *time.Time
+}
+
 // Stats — что сборщик увидел по дороге; попадает в итоговую сводку.
 type Stats struct {
 	PagesTotal    int // страниц в настройках
@@ -88,6 +94,7 @@ type Stats struct {
 	PagesBlocked  int // закрыты в robots.txt
 	PagesFailed   int
 	DetailsFailed int // не загрузились
+	Withdrawn     int // прошедшие карточки, снятые с афиши
 	Past          int // прошедшие события
 	NoCategory    int // события из разделов без категории в настройках
 	Broken        int // блоки разметки, которые не разобрались

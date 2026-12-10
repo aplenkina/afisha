@@ -22,6 +22,7 @@ import (
 var (
 	bezAnchor      = regexp.MustCompile(`(?is)<a\b[^>]*?\shref\s*=\s*(?:"([^"]+)"|'([^']+)')`)
 	bezCardPath    = regexp.MustCompile(`^/[^/]+-([0-9]+)/?$`)
+	bezListingPath = regexp.MustCompile(`^/events(?:/[a-z0-9_-]+)*/?$`)
 	bezBreadcrumbs = regexp.MustCompile(`(?is)<div\s+class="breadcrumbs"[^>]*>(.*?)</div>`)
 	bezTitle       = regexp.MustCompile(`(?is)<h1\s+class="activity-name"[^>]*>(.*?)</h1>`)
 	bezAddress     = regexp.MustCompile(`(?is)<div\s+class="address_activity"[^>]*>(.*?)</div>`)
@@ -39,11 +40,11 @@ var (
 // BezKassira discovers cards in the public afisha and sitemap and reads the event on each card.
 type BezKassira struct {
 	*Collector
-	knownURLs func(context.Context, bool) ([]string, error)
+	knownCards func(context.Context, bool) ([]collector.KnownEventCard, error)
 }
 
-func NewBezKassira(name, baseURL, cityName string, cfg Config, client *fetch.Client, ua string, log *slog.Logger, knownURLs func(context.Context, bool) ([]string, error)) *BezKassira {
-	return &BezKassira{Collector: New("bezkassira", name, baseURL, cityName, cfg, client, ua, log), knownURLs: knownURLs}
+func NewBezKassira(name, baseURL, cityName string, cfg Config, client *fetch.Client, ua string, log *slog.Logger, knownCards func(context.Context, bool) ([]collector.KnownEventCard, error)) *BezKassira {
+	return &BezKassira{Collector: New("bezkassira", name, baseURL, cityName, cfg, client, ua, log), knownCards: knownCards}
 }
 
 func (b *BezKassira) Collect(ctx context.Context) (collector.Result, error) {
@@ -60,14 +61,14 @@ func (b *BezKassira) collect(ctx context.Context, recent bool) (collector.Result
 	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") {
 		return res, errors.New("некорректный адрес BezKassira")
 	}
-	if b.knownURLs == nil {
+	if b.knownCards == nil {
 		return res, errors.New("не настроено чтение известных карточек BezKassira")
 	}
-	knownURLs, err := b.knownURLs(ctx, recent)
+	knownCards, err := b.knownCards(ctx, recent)
 	if err != nil {
 		return res, err
 	}
-	if recent && len(knownURLs) == 0 {
+	if recent && len(knownCards) == 0 {
 		return res, nil
 	}
 	rules, err := b.client.Robots(ctx, b.baseURL, b.userAgent)
@@ -75,16 +76,33 @@ func (b *BezKassira) collect(ctx context.Context, recent bool) (collector.Result
 		return res, err
 	}
 	paths := map[string]bool{}
-	add := func(raw string, known bool) {
+	listed := map[string]bool{}
+	add := func(raw string, known bool) string {
 		link := bezLink(base, raw)
-		if link == nil || !bezCardPath.MatchString(link.Path) {
-			return
+		if link == nil {
+			return ""
+		}
+		id := bezCardID(link.Path)
+		if id == "" {
+			return ""
 		}
 		path := strings.TrimSuffix(link.EscapedPath(), "/") + "/"
 		paths[path] = paths[path] || known
+		if !known {
+			listed[id] = true
+		}
+		return id
 	}
-	for _, u := range knownURLs {
-		add(u, true)
+	past := map[string]bool{}
+	now := time.Now()
+	for _, card := range knownCards {
+		if id := add(card.URL, true); id != "" {
+			ended := card.LastSessionEnd != nil && card.LastSessionEnd.Before(now)
+			if previouslyEnded, exists := past[id]; exists {
+				ended = ended && previouslyEnded
+			}
+			past[id] = ended
+		}
 	}
 
 	if !recent {
@@ -125,8 +143,14 @@ func (b *BezKassira) collect(ctx context.Context, recent bool) (collector.Result
 		ordered = append(ordered, path)
 	}
 	slices.Sort(ordered)
+	catalogueComplete := !recent && len(b.cfg.Pages) > 0 &&
+		res.Stats.PagesLoaded == res.Stats.PagesTotal
+	canBeWithdrawn := func(id string) bool {
+		return catalogueComplete && past[id] && !listed[id]
+	}
 	seen := map[string]bool{}
 	unavailable := make(map[string]collector.Event)
+	withdrawn := make(map[string]string)
 	for index, path := range ordered {
 		if index%50 == 0 {
 			b.log.Info("проверка карточек BezKassira", "checked", index, "total", len(ordered))
@@ -143,20 +167,31 @@ func (b *BezKassira) collect(ctx context.Context, recent bool) (collector.Result
 			continue
 		}
 		body, final, err := b.client.GetWithFinalURL(ctx, b.baseURL+path)
+		sameOrigin := final != nil && final.Scheme == base.Scheme && final.Host == base.Host && final.User == nil
 		if err != nil {
-			res.Stats.DetailsFailed++
 			var status *fetch.StatusError
-			if errors.As(err, &status) && status.Code == http.StatusForbidden {
-				return res, err
+			if errors.As(err, &status) {
+				if status.Code == http.StatusForbidden {
+					return res, err
+				}
+				if canBeWithdrawn(id) && sameOrigin && bezCardID(final.Path) == id &&
+					(status.Code == http.StatusNotFound || status.Code == http.StatusGone) {
+					withdrawn[id] = path
+					continue
+				}
 			}
+			res.Stats.DetailsFailed++
 			b.log.Warn("не загрузилась карточка BezKassira", "page", path, "err", err)
 			if paths[path] {
 				unavailable[id] = b.unavailable(path, "Карточка временно недоступна")
 			}
 			continue
 		}
-		finalCard := bezCardPath.FindStringSubmatch(final.Path)
-		if final.Scheme != base.Scheme || final.Host != base.Host || len(finalCard) == 0 || finalCard[1] != id {
+		if !sameOrigin || bezCardID(final.Path) != id {
+			if canBeWithdrawn(id) && sameOrigin && bezListingPath.MatchString(final.Path) {
+				withdrawn[id] = path
+				continue
+			}
 			res.Stats.DetailsFailed++
 			b.log.Warn("BezKassira перенаправила на другую страницу", "page", path, "destination", final.Host+final.EscapedPath())
 			if paths[path] {
@@ -177,6 +212,12 @@ func (b *BezKassira) collect(ctx context.Context, recent bool) (collector.Result
 		if event != nil && !seen[event.ExternalID] {
 			seen[event.ExternalID] = true
 			res.Events = append(res.Events, *event)
+		}
+	}
+	for id, path := range withdrawn {
+		if !seen[id] {
+			res.Stats.Withdrawn++
+			b.log.Info("прошедшая карточка BezKassira снята с афиши", "page", path)
 		}
 	}
 	for id, event := range unavailable {
@@ -201,6 +242,13 @@ func (b *BezKassira) unavailable(path, reason string) collector.Event {
 			Status: collector.ObservedUnavailable, CheckError: reason,
 		},
 	}
+}
+
+func bezCardID(path string) string {
+	if match := bezCardPath.FindStringSubmatch(path); len(match) > 0 {
+		return match[1]
+	}
+	return ""
 }
 
 func bezLink(base *url.URL, raw string) *url.URL {
