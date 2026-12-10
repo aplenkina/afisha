@@ -56,7 +56,7 @@ func TestMinskMuseumKeepsBranchAndSkipsDateRanges(t *testing.T) {
 </div>`
 	loc := time.FixedZone("Minsk", 3*60*60)
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, loc)
-	source := NewMinskMuseum("Музей истории города Минска", "Минск", "", nil, loc)
+	source := NewMinskMuseum("Музей истории города Минска", "Минск", "", nil, loc, "")
 	result, err := source.parse([]byte(page), now, collector.Result{})
 	if err != nil || len(result.Events) != 1 || result.Stats.Broken != 0 {
 		t.Fatalf("unexpected schedule: %+v, %v", result, err)
@@ -83,7 +83,7 @@ func TestMinskMuseumKeepsTheSessionWhenNoSeatsAreAvailable(t *testing.T) {
 </div>`
 	loc := time.FixedZone("Minsk", 3*60*60)
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, loc)
-	source := NewMinskMuseum("Музей истории города Минска", "Минск", "", nil, loc)
+	source := NewMinskMuseum("Музей истории города Минска", "Минск", "", nil, loc, "")
 	result, err := source.parse([]byte(page), now, collector.Result{})
 	if err != nil || len(result.Events) != 1 || result.Stats.Broken != 0 {
 		t.Fatalf("unexpected schedule: %+v, %v", result, err)
@@ -95,5 +95,33 @@ func TestMinskMuseumKeepsTheSessionWhenNoSeatsAreAvailable(t *testing.T) {
 		event.Observation.DisplayedDate != "19 декабря 2026 года в 15:00." ||
 		event.Observation.Notice != "СВОБОДНЫХ МЕСТ НЕТ." || event.PriceMin != nil || event.PriceMax != nil {
 		t.Fatalf("unexpected session: %+v / %+v", event, event.Observation)
+	}
+}
+
+func TestMinskMuseumImportsOnlyConfiguredBranch(t *testing.T) {
+	const page = `<div class="vystavka">
+		<img src="/images/afisha_vystavka42.jpg">
+		<h3>Зимние сны</h3>
+		<h4>Место проведения: МУЗЕЙ "ЛОШИЦКАЯ  УСАДЬБА".</h4>
+		<h4>Адрес: проезд Чижевских, д. 8-2, 10</h4>
+		<h4>Время проведения: 12 декабря 2026 г. в 16:00.</h4>
+		<p>Входной билет: 30 руб.</p>
+	</div>
+	<div class="vystavka">
+		<h3>Концерт в ратуше</h3>
+		<h4>Место проведения: Минская городская ратуша</h4>
+		<h4>Время проведения: 12 декабря 2026 г. в 17:00.</h4>
+	</div>`
+	loc := time.FixedZone("Minsk", 3*60*60)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, loc)
+	const venue = "Музей «Лошицкая усадьба»"
+	source := NewMinskMuseum("Музей истории города Минска", "Минск", "", nil, loc, venue)
+	result, err := source.parse([]byte(page), now, collector.Result{})
+	if err != nil || len(result.Events) != 1 || result.Stats.Broken != 0 {
+		t.Fatalf("unexpected schedule: %+v, %v", result, err)
+	}
+	session := result.Events[0]
+	if session.VenueName != venue || session.ExternalID != "42" || session.PriceMin == nil || *session.PriceMin != "30.00" {
+		t.Fatalf("unexpected session: %+v", session)
 	}
 }
