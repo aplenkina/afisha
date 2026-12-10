@@ -24,13 +24,14 @@ var (
 type MinskMuseum struct {
 	listingSource
 	location *time.Location
+	venue    string
 }
 
-func NewMinskMuseum(name, city, agent string, client sourceClient, location *time.Location) *MinskMuseum {
+func NewMinskMuseum(name, city, agent string, client sourceClient, location *time.Location, venue string) *MinskMuseum {
 	return &MinskMuseum{listingSource: listingSource{
 		slug: "minskmuseum", name: name, city: city, origin: "https://minskmuseum.by",
 		path: "/afisha", agent: agent, client: client,
-	}, location: location}
+	}, location: location, venue: museumVenue(venue)}
 }
 
 func (c *MinskMuseum) Collect(ctx context.Context) (collector.Result, error) {
@@ -66,6 +67,11 @@ func (c *MinskMuseum) parse(body []byte, now time.Time, result collector.Result)
 }
 
 func (c *MinskMuseum) readCard(card *html.Node, now time.Time, result *collector.Result, updates sessionUpdates) {
+	displayedVenue := museumField(card, "Место проведения")
+	venue := museumVenue(displayedVenue)
+	if c.venue != "" && venue != "" && !strings.EqualFold(venue, c.venue) {
+		return
+	}
 	displayedDate := museumField(card, "Время проведения")
 	parts := museumDate.FindStringSubmatch(displayedDate)
 	if len(parts) != 5 {
@@ -87,14 +93,12 @@ func (c *MinskMuseum) readCard(card *html.Node, now time.Time, result *collector
 		return
 	}
 	title := strings.TrimSuffix(nodeText(findElement(card, "h3")), ".")
-	displayedVenue := museumField(card, "Место проведения")
 	address := museumField(card, "Адрес")
 	poster := museumPoster.FindStringSubmatch(attribute(findElement(card, "img"), "src"))
 	if title == "" || displayedVenue == "" || address == "" || len(poster) != 2 {
 		result.Stats.Broken++
 		return
 	}
-	venue := museumVenue(displayedVenue)
 	id := poster[1]
 	event := collector.Event{
 		ExternalID: id, Slug: c.slug + "-" + id, Title: title, SourceURL: c.origin + c.path,
@@ -196,12 +200,14 @@ func museumCategory(title string, card *html.Node) string {
 }
 
 func museumVenue(displayed string) string {
-	name := strings.TrimSuffix(displayed, ".")
+	name := strings.TrimSuffix(strings.Join(strings.Fields(displayed), " "), ".")
 	switch strings.ToLower(name) {
 	case "выставочный зал на ул. раковской":
 		return "Выставочные залы на Раковской"
 	case "художественная галерея михаила савицкого":
 		return "Художественная галерея Михаила Савицкого"
+	case "музей «лошицкая усадьба»", `музей "лошицкая усадьба"`, "музей лошицкая усадьба":
+		return "Музей «Лошицкая усадьба»"
 	}
 	return name
 }

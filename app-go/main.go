@@ -216,7 +216,15 @@ func main() {
 			case "plushenko-minsk":
 				return directvenue.NewPlushenko(src.Name, cityName, userAgentToken, client, minsk), nil
 			case "minskmuseum":
-				return directvenue.NewMinskMuseum(src.Name, cityName, userAgentToken, client, minsk), nil
+				var config struct {
+					Venue string `json:"museum_venue"`
+				}
+				if src.Config != "" {
+					if err := json.Unmarshal([]byte(src.Config), &config); err != nil {
+						return nil, fmt.Errorf("настройки афиши музея: %w", err)
+					}
+				}
+				return directvenue.NewMinskMuseum(src.Name, cityName, userAgentToken, client, minsk, config.Venue), nil
 			case "sportpalace-minsk":
 				return directvenue.NewSportPalace(src.Name, cityName, userAgentToken, client, minsk), nil
 			case "rdkp-minsk":
