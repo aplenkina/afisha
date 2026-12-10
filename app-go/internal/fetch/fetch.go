@@ -58,10 +58,13 @@ func (c *Client) wait(ctx context.Context) error {
 
 func (c *Client) Get(ctx context.Context, address string) ([]byte, error) {
 	body, _, err := c.GetWithFinalURL(ctx, address)
-	return body, err
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
 }
 
-// GetWithFinalURL returns the destination after HTTP redirects.
+// GetWithFinalURL returns the destination after HTTP redirects, including the response body for 404 and 410.
 func (c *Client) GetWithFinalURL(ctx context.Context, address string) ([]byte, *url.URL, error) {
 	backoff := 2 * time.Second
 	var lastErr error
@@ -91,6 +94,8 @@ func (c *Client) GetWithFinalURL(ctx context.Context, address string) ([]byte, *
 			case resp.StatusCode == http.StatusForbidden:
 				// 403 — нас не хотят видеть, не настаиваем
 				return nil, resp.Request.URL, &StatusError{URL: address, Code: resp.StatusCode}
+			case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+				return body, resp.Request.URL, &StatusError{URL: address, Code: resp.StatusCode}
 			case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 				err = fmt.Errorf("status %d", resp.StatusCode)
 			default:
