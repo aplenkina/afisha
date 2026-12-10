@@ -142,7 +142,7 @@ func (b *BezKassira) collect(ctx context.Context, recent bool) (collector.Result
 			res.Stats.PagesBlocked++
 			continue
 		}
-		body, err := b.client.Get(ctx, b.baseURL+path)
+		body, final, err := b.client.GetWithFinalURL(ctx, b.baseURL+path)
 		if err != nil {
 			res.Stats.DetailsFailed++
 			var status *fetch.StatusError
@@ -155,7 +155,17 @@ func (b *BezKassira) collect(ctx context.Context, recent bool) (collector.Result
 			}
 			continue
 		}
-		event, err := b.parseCard(base, path, body, paths[path], time.Now())
+		finalCard := bezCardPath.FindStringSubmatch(final.Path)
+		if final.Scheme != base.Scheme || final.Host != base.Host || len(finalCard) == 0 || finalCard[1] != id {
+			res.Stats.DetailsFailed++
+			b.log.Warn("BezKassira перенаправила на другую страницу", "page", path, "destination", final.Host+final.EscapedPath())
+			if paths[path] {
+				unavailable[id] = b.unavailable(path, "Вместо карточки BezKassira открывается другая страница")
+			}
+			continue
+		}
+		canonicalPath := strings.TrimSuffix(final.EscapedPath(), "/") + "/"
+		event, err := b.parseCard(base, canonicalPath, body, paths[path], time.Now())
 		if err != nil {
 			res.Stats.Broken++
 			b.log.Warn("не прочиталась карточка BezKassira", "page", path, "err", err)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -55,18 +56,24 @@ func (c *Client) wait(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) Get(ctx context.Context, url string) ([]byte, error) {
+func (c *Client) Get(ctx context.Context, address string) ([]byte, error) {
+	body, _, err := c.GetWithFinalURL(ctx, address)
+	return body, err
+}
+
+// GetWithFinalURL returns the destination after HTTP redirects.
+func (c *Client) GetWithFinalURL(ctx context.Context, address string) ([]byte, *url.URL, error) {
 	backoff := 2 * time.Second
 	var lastErr error
 
 	for attempt := 0; attempt < 3; attempt++ {
 		if err := c.wait(ctx); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		req.Header.Set("User-Agent", c.userAgent)
 		req.Header.Set("Accept", "text/html,application/xhtml+xml")
@@ -80,14 +87,14 @@ func (c *Client) Get(ctx context.Context, url string) ([]byte, error) {
 			case readErr != nil:
 				err = readErr
 			case resp.StatusCode == http.StatusOK:
-				return body, nil
+				return body, resp.Request.URL, nil
 			case resp.StatusCode == http.StatusForbidden:
 				// 403 — нас не хотят видеть, не настаиваем
-				return nil, &StatusError{URL: url, Code: resp.StatusCode}
+				return nil, nil, &StatusError{URL: address, Code: resp.StatusCode}
 			case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 				err = fmt.Errorf("status %d", resp.StatusCode)
 			default:
-				return nil, &StatusError{URL: url, Code: resp.StatusCode}
+				return nil, nil, &StatusError{URL: address, Code: resp.StatusCode}
 			}
 		}
 
@@ -96,11 +103,11 @@ func (c *Client) Get(ctx context.Context, url string) ([]byte, error) {
 		case <-time.After(backoff):
 			backoff *= 2
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 	}
 
-	return nil, fmt.Errorf("GET %s: %w", url, lastErr)
+	return nil, nil, fmt.Errorf("GET %s: %w", address, lastErr)
 }
 
 // Robots returns nil when the source has no robots.txt. Other errors stop collection.

@@ -14,6 +14,10 @@ var testConfig = Config{Categories: map[string]string{
 
 func TestParseNestedMusicEvent(t *testing.T) {
 	page := []byte(`<script type="application/ld+json">
+	{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://hubl.by/minsk"}]}</script>
+	<script type="application/ld+json">
+	{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Какие концерты скоро пройдут?"}]}</script>
+	<script type="application/ld+json">
 	{"@type":"CollectionPage","mainEntity":{"@type":"ItemList","itemListElement":[
 		{"@type":"ListItem","item":{"@type":"MusicEvent","name":"Концерт","url":"https://hubl.by/minsk/koncerty/concert","startDate":"2026-11-21T18:00:00+03:00","location":{"name":"Зал","address":{"addressLocality":"Минск"}},"offers":{"lowPrice":"25.00"}}},
 		{"@type":"ListItem","item":{"@type":"MusicEvent","name":"Отменён","url":"https://hubl.by/minsk/koncerty/cancelled","startDate":"2026-11-21T18:00:00+03:00","eventStatus":"https://schema.org/EventCancelled"}}
