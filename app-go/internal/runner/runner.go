@@ -311,6 +311,9 @@ func (r *Runner) runCollector(ctx context.Context, log *slog.Logger, src store.S
 	}
 	line += rep.collectionProblems()
 	if src.Slug == "bezkassira" {
+		if res.Stats.Withdrawn > 0 {
+			line += fmt.Sprintf(", сняты с афиши %d", res.Stats.Withdrawn)
+		}
 		review := 0
 		for _, e := range res.Events {
 			if o := e.Observation; o != nil && (len(o.Issues) > 0 || !o.HasConfirmedSession()) {

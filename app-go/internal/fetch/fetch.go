@@ -90,11 +90,11 @@ func (c *Client) GetWithFinalURL(ctx context.Context, address string) ([]byte, *
 				return body, resp.Request.URL, nil
 			case resp.StatusCode == http.StatusForbidden:
 				// 403 — нас не хотят видеть, не настаиваем
-				return nil, nil, &StatusError{URL: address, Code: resp.StatusCode}
+				return nil, resp.Request.URL, &StatusError{URL: address, Code: resp.StatusCode}
 			case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 				err = fmt.Errorf("status %d", resp.StatusCode)
 			default:
-				return nil, nil, &StatusError{URL: address, Code: resp.StatusCode}
+				return nil, resp.Request.URL, &StatusError{URL: address, Code: resp.StatusCode}
 			}
 		}
 

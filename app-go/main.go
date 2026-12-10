@@ -238,11 +238,11 @@ func main() {
 			}
 			if src.Slug == "bezkassira" {
 				bez := jsonld.NewBezKassira(src.Name, src.URL, cityName, cfg, bezClient, userAgentToken, logger,
-					func(ctx context.Context, recent bool) ([]string, error) {
+					func(ctx context.Context, recent bool) ([]collector.KnownEventCard, error) {
 						if *draftsOnly {
-							return st.DraftBezKassiraURLs(ctx, src.ID)
+							return st.DraftBezKassiraCards(ctx, src.ID)
 						}
-						return st.KnownEventURLs(ctx, src.ID, recent)
+						return st.KnownEventCards(ctx, src.ID, recent)
 					})
 				if *draftsOnly {
 					return bezKassiraDraftCollector{bez}, nil

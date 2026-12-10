@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"afisha/internal/collector"
 	"afisha/internal/fetch"
@@ -59,15 +60,14 @@ func TestBezKassiraDiscoveryAndRecheck(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(handler))
 	defer server.Close()
 	base = server.URL
-	known := func(_ context.Context, recent bool) ([]string, error) {
+	known := func(_ context.Context, recent bool) ([]collector.KnownEventCard, error) {
+		var cards []collector.KnownEventCard
 		if recent {
-			var urls []string
 			for _, path := range recentPaths {
-				urls = append(urls, base+path)
+				cards = append(cards, collector.KnownEventCard{URL: base + path})
 			}
-			return urls, nil
 		}
-		return nil, nil
+		return cards, nil
 	}
 	c := NewBezKassira("BezKassira", base, "Минск", Config{
 		Pages: []string{"/events/party-minsk/"}, Categories: map[string]string{"events/party-minsk": "party"},
@@ -114,5 +114,86 @@ func TestBezKassiraDiscoveryAndRecheck(t *testing.T) {
 		if event.Observation.Status != collector.ObservedUnavailable || event.Title != "" {
 			t.Fatalf("unavailable event was imported as an active showing: %+v", event)
 		}
+	}
+}
+
+func TestBezKassiraWithdrawnCardsDoNotDegradeImport(t *testing.T) {
+	now := time.Now()
+	past, future := now.Add(-time.Hour), now.Add(time.Hour)
+	for _, tt := range []struct {
+		name      string
+		cardEnd   *time.Time
+		presence  string
+		status    int
+		route     string
+		recent    bool
+		withdrawn bool
+	}{
+		{name: "expired missing", cardEnd: &past, status: 404, withdrawn: true},
+		{name: "expired gone", cardEnd: &past, status: 410, withdrawn: true},
+		{name: "expired redirected to catalogue", cardEnd: &past, route: "/events/kino/", withdrawn: true},
+		{name: "redirected elsewhere", cardEnd: &past, route: "/maintenance/"},
+		{name: "future missing", cardEnd: &future, status: 404},
+		{name: "unconfirmed schedule", status: 404},
+		{name: "live listing still links to card", cardEnd: &past, presence: "listing", status: 404},
+		{name: "sitemap still links to card", cardEnd: &past, presence: "sitemap", status: 404},
+		{name: "failed listing", cardEnd: &past, presence: "broken listing", status: 404},
+		{name: "invalid sitemap", cardEnd: &past, presence: "broken sitemap", status: 404},
+		{name: "recent run without catalogue", cardEnd: &past, status: 404, recent: true},
+		{name: "other HTTP failure", cardEnd: &past, status: 400},
+		{name: "active page with malformed data", cardEnd: &past, status: 200},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/robots.txt":
+					fmt.Fprint(w, "User-agent: *")
+				case "/events/":
+					if tt.presence == "broken listing" {
+						http.Error(w, "missing listing", http.StatusNotFound)
+						return
+					}
+					if tt.presence == "listing" {
+						fmt.Fprint(w, `<a href="/candidate-11/">Card</a>`)
+					}
+				case "/sitemap.xml":
+					if tt.presence == "broken sitemap" {
+						fmt.Fprint(w, "invalid XML")
+						return
+					}
+					entry := "/other-22/"
+					if tt.presence == "sitemap" {
+						entry = "/candidate-11/"
+					}
+					fmt.Fprintf(w, "<urlset><url><loc>%s</loc></url></urlset>", entry)
+				case "/candidate-11/":
+					if tt.route != "" {
+						http.Redirect(w, r, tt.route, http.StatusFound)
+						return
+					}
+					w.WriteHeader(tt.status)
+				}
+			}))
+			defer server.Close()
+			c := NewBezKassira("BezKassira", server.URL, "Минск", Config{Pages: []string{"/events/"}},
+				fetch.New("test", 0), "test", slog.New(slog.NewTextHandler(io.Discard, nil)),
+				func(context.Context, bool) ([]collector.KnownEventCard, error) {
+					return []collector.KnownEventCard{{URL: server.URL + "/candidate-11/", LastSessionEnd: tt.cardEnd}}, nil
+				})
+
+			result, err := c.collect(context.Background(), tt.recent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failures := result.Stats.DetailsFailed + result.Stats.Broken
+			if tt.withdrawn {
+				if result.Stats.Withdrawn != 1 || failures != 0 || len(result.Events) != 0 {
+					t.Fatalf("withdrawn card degraded the import: %+v", result)
+				}
+			} else if result.Stats.Withdrawn != 0 || failures != 1 ||
+				len(result.Events) != 1 || result.Events[0].Observation.Status != collector.ObservedUnavailable {
+				t.Fatalf("real failure was ignored: %+v", result)
+			}
+		})
 	}
 }
