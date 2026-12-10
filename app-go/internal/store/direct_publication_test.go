@@ -215,6 +215,39 @@ func TestDirectImportPublication(t *testing.T) {
 		}
 	})
 
+	t.Run("Sport Palace comparison matches the full source title only at the same venue and time", func(t *testing.T) {
+		var palaceID, bezKassiraID int
+		if err := pool.QueryRow(ctx, `
+			SELECT palace.id, bez.id FROM source palace CROSS JOIN source bez
+			WHERE palace.slug = 'sportpalace-minsk' AND bez.slug = 'bezkassira'`).Scan(&palaceID, &bezKassiraID); err != nil {
+			t.Fatal(err)
+		}
+		date := start.AddDate(0, 0, 25)
+		const title = "Шоу Уральские пельмени «Новогоднее»"
+		direct := buildEvent("palace-direct", "Новогоднее", date)
+		direct.Observation.ParallelDraft = true
+		direct.Observation.DisplayedTitle = title
+		save(palaceID, direct, true)
+
+		sameShow := buildEvent("palace-baseline", title, date)
+		sameShow.Observation.DisplayedTitle = title + " в Минске"
+		sameShow.VenueName, sameShow.Address = direct.VenueName, direct.Address
+		otherShow := buildEvent("palace-baseline-other-time", title, date.Add(time.Hour))
+		otherShow.VenueName, otherShow.Address = direct.VenueName, direct.Address
+		otherVenue := buildEvent("palace-baseline-other-venue", title, date)
+		for _, baseline := range []collector.Event{sameShow, otherShow, otherVenue} {
+			baseline.Observation.DirectSchedule = false
+			save(bezKassiraID, baseline, true)
+			if _, err := pool.Exec(ctx, "UPDATE event SET title = $1, status = 'published' WHERE slug = $2", title, baseline.Slug); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows, err := store.CompareDirect(ctx, "sportpalace-minsk", date, date.Add(2*time.Hour))
+		if err != nil || len(rows) != 2 || rows[0].State != "matched_source_title" || rows[1].State != "aggregator_only" {
+			t.Fatalf("comparison returned %+v, %v", rows, err)
+		}
+	})
+
 	t.Run("Estrada borrows only a confirmed BezKassira price", func(t *testing.T) {
 		var estradaID, bezKassiraID int
 		if err := pool.QueryRow(ctx, `

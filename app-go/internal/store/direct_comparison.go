@@ -62,8 +62,10 @@ func (s *Store) CompareDirect(ctx context.Context, slug string, from, until time
 				SELECT CASE
 					WHEN d.title_key <> '' AND b.title_key = d.title_key THEN 'matched'
 					WHEN b.slug = 'bezkassira' AND b.external_id = NULLIF(d.bezkassira_activity_id, '') THEN 'matched_ticket'
-					WHEN d.slug = 'estrada-theatre' AND b.slug = 'bezkassira' AND d.venue_id = b.venue_id AND (
-						d.source_title_key IN (b.title_key, b.source_title_key) OR (`+estradaGenreMatch+`)
+					WHEN b.slug = 'bezkassira' AND d.venue_id = b.venue_id AND (
+						(d.slug IN ('estrada-theatre', 'sportpalace-minsk')
+							AND d.source_title_key IN (b.title_key, b.source_title_key))
+						OR (d.slug = 'estrada-theatre' AND (`+estradaGenreMatch+`))
 					) THEN 'matched_source_title'
 				END AS kind
 			) match
