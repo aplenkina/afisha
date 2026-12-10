@@ -49,7 +49,7 @@ func TestEstradaMatchesTicketToEachShowing(t *testing.T) {
     <span class="other-day">Суббота</span>
     <div class="time"><span class="other-time">15:00</span><span class="other-time">18:00</span></div>
   </div>
-  <div class="performance-text"><a href="/repertuar/play/">Два показа</a></div>
+  <div class="performance-text"><span class="performance-author">Мистический мюзикл</span><a href="/repertuar/play/">Два показа</a></div>
   <div class="performance-time">Продолжительность 1 час 30 минут</div>
 </div></div></div>`
 	const details = `<div class="tickets-bilet">
@@ -66,7 +66,8 @@ func TestEstradaMatchesTicketToEachShowing(t *testing.T) {
 	}
 	first, second := result.Events[0], result.Events[1]
 	if first.ExternalID == second.ExternalID || first.VenueName != "Prime hall" || first.EndsAt == nil ||
-		!first.EndsAt.Equal(first.StartsAt.Add(90*time.Minute)) || second.StartsAt.Format(time.RFC3339) != "2027-01-02T18:00:00+03:00" {
+		!first.EndsAt.Equal(first.StartsAt.Add(90*time.Minute)) || second.StartsAt.Format(time.RFC3339) != "2027-01-02T18:00:00+03:00" ||
+		first.Observation.Genre != "Мистический мюзикл" {
 		t.Fatalf("unexpected sessions: %+v / %+v", first, second)
 	}
 	root, err := html.Parse(strings.NewReader(details))

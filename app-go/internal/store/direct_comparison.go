@@ -32,6 +32,8 @@ func (s *Store) CompareDirect(ctx context.Context, slug string, from, until time
 	rows, err := s.pool.Query(ctx, `
 		WITH sessions AS (
 			SELECT e.id, e.title, afisha_normalized_title(e.title) AS title_key, se.starts_at,
+				NULLIF(afisha_normalized_title(e.import_observation->>'displayedTitle'), '') AS source_title_key,
+				e.import_observation->>'genre' AS genre,
 				COALESCE(se.venue_id, e.venue_id) AS venue_id, COALESCE(v.name, '') AS venue, s.slug,
 				e.external_id, e.import_observation->>'bezKassiraActivityId' AS bezkassira_activity_id,
 				e.price_min IS NULL AND NOT e.is_free AS price_missing,
@@ -53,15 +55,24 @@ func (s *Store) CompareDirect(ctx context.Context, slug string, from, until time
 			SELECT * FROM sessions WHERE NOT is_direct
 		), matches AS (
 			SELECT d.id AS direct_id, b.id AS baseline_id, d.starts_at,
-				d.title_key <> '' AND b.title_key = d.title_key AS by_title
+				match.kind
 			FROM direct d
 			JOIN baseline b ON b.starts_at = d.starts_at
-			  AND (d.title_key <> '' AND b.title_key = d.title_key
-			    OR b.slug = 'bezkassira' AND b.external_id = NULLIF(d.bezkassira_activity_id, ''))
+			CROSS JOIN LATERAL (
+				SELECT CASE
+					WHEN d.title_key <> '' AND b.title_key = d.title_key THEN 'matched'
+					WHEN b.slug = 'bezkassira' AND b.external_id = NULLIF(d.bezkassira_activity_id, '') THEN 'matched_ticket'
+					WHEN d.slug = 'estrada-theatre' AND b.slug = 'bezkassira' AND d.venue_id = b.venue_id AND (
+						d.source_title_key IN (b.title_key, b.source_title_key) OR (`+estradaGenreMatch+`)
+					) THEN 'matched_source_title'
+				END AS kind
+			) match
+			WHERE match.kind IS NOT NULL
 		)
 		SELECT CASE
-			WHEN EXISTS (SELECT 1 FROM matches m WHERE m.direct_id = d.id AND m.starts_at = d.starts_at AND m.by_title) THEN 'matched'
-			WHEN EXISTS (SELECT 1 FROM matches m WHERE m.direct_id = d.id AND m.starts_at = d.starts_at) THEN 'matched_ticket'
+			WHEN EXISTS (SELECT 1 FROM matches m WHERE m.direct_id = d.id AND m.starts_at = d.starts_at AND m.kind = 'matched') THEN 'matched'
+			WHEN EXISTS (SELECT 1 FROM matches m WHERE m.direct_id = d.id AND m.starts_at = d.starts_at AND m.kind = 'matched_ticket') THEN 'matched_ticket'
+			WHEN EXISTS (SELECT 1 FROM matches m WHERE m.direct_id = d.id AND m.starts_at = d.starts_at AND m.kind = 'matched_source_title') THEN 'matched_source_title'
 			ELSE 'direct_only' END,
 			d.id, d.title, d.starts_at, d.venue, d.slug, d.price_missing, d.ticket_missing
 		FROM direct d

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
@@ -212,6 +213,126 @@ func TestDirectImportPublication(t *testing.T) {
 				t.Fatalf("unexpected row %d: %+v", i, rows[i])
 			}
 		}
+	})
+
+	t.Run("Estrada borrows only a confirmed BezKassira price", func(t *testing.T) {
+		var estradaID, bezKassiraID int
+		if err := pool.QueryRow(ctx, `
+			SELECT estrada.id, bez.id FROM source estrada CROSS JOIN source bez
+			WHERE estrada.slug = 'estrada-theatre' AND bez.slug = 'bezkassira'`).Scan(&estradaID, &bezKassiraID); err != nil {
+			t.Fatal(err)
+		}
+		low, high := "55.00", "65.00"
+		date := start.AddDate(0, 0, 15)
+		const priceURL = "https://bezkassira.by/test-event/"
+		addBaseline := func(id, title string, showing collector.Event) int {
+			t.Helper()
+			baseline := buildEvent(id, title, showing.StartsAt)
+			baseline.VenueName, baseline.Address = showing.VenueName, showing.Address
+			baseline.PriceMin, baseline.PriceMax, baseline.SourceURL = &low, &high, priceURL
+			baseline.Observation = nil
+			save(bezKassiraID, baseline, true)
+			var eventID int
+			if err := pool.QueryRow(ctx, `UPDATE event SET title = $2, status = 'published'
+				WHERE slug = $1 RETURNING id`, baseline.Slug, title).Scan(&eventID); err != nil {
+				t.Fatal(err)
+			}
+			return eventID
+		}
+		assertPrice := func(event collector.Event, expectedMin, expectedMax string, expectedSourceID int) {
+			t.Helper()
+			var min, max, ticket string
+			var data []byte
+			if err := pool.QueryRow(ctx, `SELECT COALESCE(price_min::text, ''), COALESCE(price_max::text, ''),
+				COALESCE(ticket_url, ''), import_observation FROM event WHERE slug = $1`, event.Slug).
+				Scan(&min, &max, &ticket, &data); err != nil {
+				t.Fatal(err)
+			}
+			var observation collector.Observation
+			if err := json.Unmarshal(data, &observation); err != nil {
+				t.Fatal(err)
+			}
+			wantSource := collector.PriceSource{Slug: "bezkassira", URL: priceURL, EventID: expectedSourceID}
+			if min != expectedMin || max != expectedMax || ticket != event.TicketURL ||
+				expectedSourceID == 0 && observation.PriceSource != nil ||
+				expectedSourceID != 0 && (observation.PriceSource == nil || *observation.PriceSource != wantSource ||
+					observation.PriceMin == nil || *observation.PriceMin != expectedMin ||
+					observation.PriceMax == nil || *observation.PriceMax != expectedMax) {
+				t.Fatalf("%s price=%s–%s ticket=%s source=%+v", event.Slug, min, max, ticket, observation.PriceSource)
+			}
+		}
+		direct := buildEvent("estrada-master", "Мастер и Маргарита", date)
+		direct.TicketURL = "https://saleframe.24afisha.by/?sid=1"
+		direct.Observation.ParallelDraft = true
+		direct.Observation.Genre = "Мистический мюзикл"
+		save(estradaID, direct, true)
+		assertPrice(direct, "", "", 0)
+		bezID := addBaseline("estrada-master-bez", "Мистический мюзикл «Мастер и Маргарита»", direct)
+		save(estradaID, direct, false)
+		assertPrice(direct, low, high, bezID)
+		assertStatus(direct.ExternalID, "draft")
+
+		legacy := buildEvent("estrada-prime", "Новогодняя вечеринка", date.Add(time.Hour))
+		legacy.Observation.ParallelDraft = true
+		addBaseline("estrada-prime-bez", `Шоу-программа "Новогодняя вечеринка"`, legacy)
+		save(estradaID, legacy, true)
+		rows, err := store.CompareDirect(ctx, "estrada-theatre", date, date.Add(2*time.Hour))
+		if err != nil || len(rows) != 2 || rows[0].State != "matched_source_title" ||
+			rows[1].State != "matched_source_title" || rows[0].PriceMissing || rows[1].PriceMissing {
+			t.Fatalf("comparison returned %+v, %v", rows, err)
+		}
+
+		unquoted := buildEvent("estrada-hits", "Новогодние хиты", date.Add(2*time.Hour))
+		unquoted.Observation.ParallelDraft = true
+		unquoted.Observation.Genre = "Караоке-шоу"
+		unquotedID := addBaseline("estrada-hits-bez", "Караоке-шоу: Новогодние хиты", unquoted)
+		save(estradaID, unquoted, true)
+		assertPrice(unquoted, low, high, unquotedID)
+
+		for i, mismatch := range []string{"venue", "time", "genre", "ambiguous"} {
+			t.Run(mismatch, func(t *testing.T) {
+				show := buildEvent("estrada-"+mismatch, "Отдельный спектакль", date.Add(time.Duration(i+3)*time.Hour))
+				show.Observation.ParallelDraft = true
+				show.Observation.Genre = "Мюзикл-биография"
+				candidate := show
+				title := "Мюзикл-биография «Отдельный спектакль»"
+				switch mismatch {
+				case "venue":
+					candidate.VenueName = "Другой зал"
+				case "time":
+					candidate.StartsAt = candidate.StartsAt.Add(time.Minute)
+				case "genre":
+					title = "Караоке-шоу «Отдельный спектакль»"
+				case "ambiguous":
+					addBaseline(show.ExternalID+"-extra", title, candidate)
+				}
+				addBaseline(show.ExternalID+"-bez", title, candidate)
+				save(estradaID, show, true)
+				assertPrice(show, "", "", 0)
+			})
+		}
+
+		if _, err := pool.Exec(ctx, "UPDATE event SET price_min = 48 WHERE id = $1", bezID); err != nil {
+			t.Fatal(err)
+		}
+		save(estradaID, direct, false)
+		assertPrice(direct, "48.00", high, bezID)
+		if _, err := pool.Exec(ctx, "UPDATE event_session SET status = 'cancelled' WHERE event_id = $1", bezID); err != nil {
+			t.Fatal(err)
+		}
+		save(estradaID, direct, false)
+		assertPrice(direct, "", "", 0)
+		if _, err := pool.Exec(ctx, "UPDATE event_session SET status = 'scheduled' WHERE event_id = $1", bezID); err != nil {
+			t.Fatal(err)
+		}
+		save(estradaID, direct, false)
+		assertPrice(direct, "48.00", high, bezID)
+		direct.PriceMin = &low
+		save(estradaID, direct, false)
+		assertPrice(direct, low, "", 0)
+		direct.PriceMin = nil
+		save(estradaID, direct, false)
+		assertPrice(direct, low, "", 0)
 	})
 
 	t.Run("missing and failed checks remain separate from confirmed changes", func(t *testing.T) {

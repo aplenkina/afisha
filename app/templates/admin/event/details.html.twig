@@ -85,7 +85,14 @@
                     <li>Адрес в карточке — {{ observation.displayedAddress }}</li>
                 {% endif %}
                 {% if observation.priceMin is defined %}
-                    <li>{{ import_source == 'CityDog' ? 'Цена по анонсу' : 'Цена в разметке' }} — {{ observation.priceMin }}{% if observation.priceMax is defined %}–{{ observation.priceMax }}{% endif %}</li>
+                    <li>
+                        {% if observation.priceSource.slug|default('') == 'bezkassira' and observation.priceSource.url matches '#^https://bezkassira[.]by/#' %}
+                            Цена по <a href="{{ observation.priceSource.url }}">BezKassira</a>
+                        {% else %}
+                            {{ import_source == 'CityDog' ? 'Цена по анонсу' : 'Цена в разметке' }}
+                        {% endif %}
+                        — {{ observation.priceMin }}{% if observation.priceMax is defined %}–{{ observation.priceMax }}{% endif %}
+                    </li>
                 {% endif %}
                 {% if observation.displayedPrice is defined %}<li>{{ observation.displayedPrice }}</li>{% endif %}
                 <li><a href="{{ observation.url }}">Анонс у источника</a></li>

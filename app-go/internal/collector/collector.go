@@ -29,35 +29,43 @@ type Event struct {
 
 // Observation records facts from a source with one stable card per session.
 type Observation struct {
-	SourceName             string     `json:"sourceName,omitempty"`
-	OriginalURL            string     `json:"originalUrl,omitempty"`
-	CheckedAt              time.Time  `json:"checkedAt"`
-	URL                    string     `json:"url"`
-	StatusURL              string     `json:"statusUrl,omitempty"`
-	ListingMissingSince    *time.Time `json:"listingMissingSince,omitempty"`
-	ScheduleChangedAt      *time.Time `json:"scheduleChangedAt,omitempty"`
-	Status                 string     `json:"status"`
-	SourceStatus           string     `json:"sourceStatus,omitempty"`
-	Availability           string     `json:"availability,omitempty"`
-	StartsAt               string     `json:"startsAt,omitempty"`
-	EndsAt                 string     `json:"endsAt,omitempty"`
-	DisplayedDate          string     `json:"displayedDate,omitempty"`
-	DisplayedPrice         string     `json:"displayedPrice,omitempty"`
-	Venue                  string     `json:"venue,omitempty"`
-	Address                string     `json:"address,omitempty"`
-	PriceMin               *string    `json:"priceMin,omitempty"`
-	PriceMax               *string    `json:"priceMax,omitempty"`
-	CheckError             string     `json:"checkError,omitempty"`
-	Notice                 string     `json:"notice,omitempty"`
-	Issues                 []string   `json:"issues,omitempty"`
-	Title                  string     `json:"title,omitempty"`
-	DisplayedTitle         string     `json:"displayedTitle,omitempty"`
-	DisplayedAddress       string     `json:"displayedAddress,omitempty"`
-	BezKassiraActivityID   string     `json:"bezKassiraActivityId,omitempty"`
-	DraftsOnly             bool       `json:"-"`
-	ParallelDraft          bool       `json:"-"`
-	DirectSchedule         bool       `json:"directSchedule,omitempty"`
-	VerifiedForPublication bool       `json:"verifiedForPublication,omitempty"`
+	SourceName             string       `json:"sourceName,omitempty"`
+	OriginalURL            string       `json:"originalUrl,omitempty"`
+	CheckedAt              time.Time    `json:"checkedAt"`
+	URL                    string       `json:"url"`
+	StatusURL              string       `json:"statusUrl,omitempty"`
+	ListingMissingSince    *time.Time   `json:"listingMissingSince,omitempty"`
+	ScheduleChangedAt      *time.Time   `json:"scheduleChangedAt,omitempty"`
+	Status                 string       `json:"status"`
+	SourceStatus           string       `json:"sourceStatus,omitempty"`
+	Availability           string       `json:"availability,omitempty"`
+	StartsAt               string       `json:"startsAt,omitempty"`
+	EndsAt                 string       `json:"endsAt,omitempty"`
+	DisplayedDate          string       `json:"displayedDate,omitempty"`
+	DisplayedPrice         string       `json:"displayedPrice,omitempty"`
+	Venue                  string       `json:"venue,omitempty"`
+	Address                string       `json:"address,omitempty"`
+	PriceMin               *string      `json:"priceMin,omitempty"`
+	PriceMax               *string      `json:"priceMax,omitempty"`
+	PriceSource            *PriceSource `json:"priceSource,omitempty"`
+	CheckError             string       `json:"checkError,omitempty"`
+	Notice                 string       `json:"notice,omitempty"`
+	Issues                 []string     `json:"issues,omitempty"`
+	Title                  string       `json:"title,omitempty"`
+	DisplayedTitle         string       `json:"displayedTitle,omitempty"`
+	Genre                  string       `json:"genre,omitempty"`
+	DisplayedAddress       string       `json:"displayedAddress,omitempty"`
+	BezKassiraActivityID   string       `json:"bezKassiraActivityId,omitempty"`
+	DraftsOnly             bool         `json:"-"`
+	ParallelDraft          bool         `json:"-"`
+	DirectSchedule         bool         `json:"directSchedule,omitempty"`
+	VerifiedForPublication bool         `json:"verifiedForPublication,omitempty"`
+}
+
+type PriceSource struct {
+	Slug    string `json:"slug"`
+	URL     string `json:"url"`
+	EventID int    `json:"eventId"`
 }
 
 const (
