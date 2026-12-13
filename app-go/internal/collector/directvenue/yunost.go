@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,11 +15,15 @@ import (
 	"golang.org/x/net/html"
 )
 
-const chizhovkaVenue = "МКСРК «Чижовка-Арена»"
+const (
+	chizhovkaVenue    = "МКСРК «Чижовка-Арена»"
+	yunostMatchOrigin = "https://hockey.by"
+)
 
 var (
-	yunostMatchPath = regexp.MustCompile(`^/gamecenter/([0-9]{1,18})/$`)
-	yunostDate      = regexp.MustCompile(`(?i)^([0-9]{1,2}) ([а-яё]+) ([0-9]{4}), ([а-яё]+)$`)
+	yunostMatchPath  = regexp.MustCompile(`^/gamecenter/([0-9]{1,18})/$`)
+	yunostClubMonths = [...]string{"", "янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"}
+	yunostDate       = regexp.MustCompile(`(?i)^([0-9]{1,2}) ([а-яё]+) ([0-9]{4}), ([а-яё]+)$`)
 )
 
 type Yunost struct {
@@ -28,18 +33,18 @@ type Yunost struct {
 
 func NewYunost(name, city, agent string, client sourceClient, location *time.Location) *Yunost {
 	return &Yunost{listingSource: listingSource{
-		slug: "yunost-minsk", name: name, city: city, origin: "https://hockey.by",
-		path: "/calendar/", agent: agent, client: client,
+		slug: "yunost-minsk", name: name, city: city, origin: "https://junost.hockey.by",
+		path: "/", agent: agent, client: client,
 	}, location: location}
 }
 
 func (c *Yunost) Collect(ctx context.Context) (collector.Result, error) {
 	var result collector.Result
-	rules, err := c.client.Robots(ctx, c.origin, c.agent)
+	body, err := c.load(ctx, &result.Stats)
 	if err != nil {
 		return result, err
 	}
-	body, err := c.loadWithRules(ctx, &result.Stats, rules)
+	rules, err := c.client.Robots(ctx, yunostMatchOrigin, c.agent)
 	if err != nil {
 		return result, err
 	}
@@ -51,41 +56,35 @@ func (c *Yunost) parse(ctx context.Context, body []byte, now time.Time, rules *r
 	if err != nil {
 		return result, err
 	}
-	calendar := findClass(root, "slick-new-schedule")
-	if calendar == nil || findClass(calendar, "hsc-item") == nil {
-		return result, fmt.Errorf("не найдены ближайшие матчи в календаре Федерации хоккея")
+	calendar := findClass(root, "slick-clubs-schedule")
+	if calendar == nil || findClass(calendar, "scs-slide") == nil {
+		return result, fmt.Errorf("не найдены матчи в календаре «Юности»")
 	}
 	now = now.In(c.location)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, c.location)
 	updates := sessionUpdates{}
 	checked := map[string]bool{}
 	for card := range calendar.Descendants() {
-		if !hasClass(card, "hsc-item") || nodeText(findClass(card, "hsc-league")) != "Betera-Экстралига" {
+		if !hasClass(card, "scs-slide") || findClass(card, "scs-completed-match") != nil ||
+			nodeText(findElement(findClass(card, "scs-right-league"), "span")) != "Betera-Экстралига" {
 			continue
 		}
-		home, away := opposingTeams(card, "hsc-team-name")
-		clock := nodeText(findClass(card, "hsc-match-time"))
-		if home != "Юность" || away == "" || clock == "" {
+		home, away := opposingTeams(card, "scs-team-name")
+		if home != "Юность" {
 			continue
 		}
-		start, err := time.ParseInLocation("02.01.06 15:04", attribute(card, "data-time")+" "+clock, c.location)
-		if err != nil {
-			result.Stats.Broken++
-			continue
-		}
-		if !inStageWindow(start, now, &result.Stats) {
-			continue
-		}
-		path := sourcePath(c.origin, attribute(findClass(card, "hsc-link"), "href"))
+		day := c.clubDate(nodeText(findClass(card, "scs-right-date")))
+		path := sourcePath(yunostMatchOrigin, attribute(findClass(card, "gamecenter-link"), "href"))
 		id := yunostMatchPath.FindStringSubmatch(path)
-		if len(id) != 2 {
+		if away == "" || day.IsZero() || len(id) != 2 {
 			result.Stats.Broken++
 			continue
 		}
-		if checked[path] {
+		if day.Before(today) || !day.Before(now.AddDate(0, 0, stageWindowDays)) || checked[path] {
 			continue
 		}
 		checked[path] = true
-		if event, ok := c.confirm(ctx, path, id[1], away, start, now, rules, &result.Stats); ok {
+		if event, ok := c.confirm(ctx, path, id[1], away, day, now, rules, &result.Stats); ok {
 			updates.add(&result, event)
 		}
 	}
@@ -95,12 +94,34 @@ func (c *Yunost) parse(ctx context.Context, body []byte, now time.Time, rules *r
 	return result, nil
 }
 
-func (c *Yunost) confirm(ctx context.Context, path, id, opponent string, start, now time.Time, rules *robotstxt.Group, stats *collector.Stats) (collector.Event, bool) {
+func (c *Yunost) clubDate(label string) time.Time {
+	fields := strings.Fields(strings.ToLower(label))
+	if len(fields) != 3 {
+		return time.Time{}
+	}
+	day, dayErr := strconv.Atoi(fields[0])
+	year, yearErr := strconv.Atoi(fields[2])
+	if dayErr != nil || yearErr != nil || day < 1 || day > 31 || year < 1 {
+		return time.Time{}
+	}
+	for month, abbr := range yunostClubMonths[1:] {
+		if strings.TrimSuffix(fields[1], ".") == abbr {
+			date := time.Date(year, time.Month(month+1), day, 0, 0, 0, 0, c.location)
+			if date.Day() == day {
+				return date
+			}
+			break
+		}
+	}
+	return time.Time{}
+}
+
+func (c *Yunost) confirm(ctx context.Context, path, id, opponent string, day, now time.Time, rules *robotstxt.Group, stats *collector.Stats) (collector.Event, bool) {
 	if rules != nil && !rules.Test(path) {
 		stats.PagesBlocked++
 		return collector.Event{}, false
 	}
-	cardURL := c.origin + path
+	cardURL := yunostMatchOrigin + path
 	body, err := c.client.Get(ctx, cardURL)
 	if err != nil {
 		stats.DetailsFailed++
@@ -112,8 +133,8 @@ func (c *Yunost) confirm(ctx context.Context, path, id, opponent string, start, 
 		return collector.Event{}, false
 	}
 	header := findClass(root, "game-header")
-	if !yunostConfirmed(header, opponent, start) {
-		stats.Broken++
+	start := yunostConfirmedStart(header, opponent, day)
+	if !inStageWindow(start, now, stats) {
 		return collector.Event{}, false
 	}
 	event := collector.Event{
@@ -123,18 +144,22 @@ func (c *Yunost) confirm(ctx context.Context, path, id, opponent string, start, 
 	return c.observed(event, chizhovkaVenue, now), true
 }
 
-func yunostConfirmed(header *html.Node, opponent string, start time.Time) bool {
+func yunostConfirmedStart(header *html.Node, opponent string, day time.Time) time.Time {
 	if header == nil || !strings.HasPrefix(nodeText(findClass(header, "game-header-number")), "Betera-Экстралига,") ||
 		nodeText(findClass(header, "game-header-place")) != "Чижовка-Арена, г. Минск" {
-		return false
+		return time.Time{}
 	}
 	home, away := opposingTeams(header, "game-header-team-name")
-	if home != "Юность" || away != opponent {
-		return false
-	}
 	date := yunostDate.FindStringSubmatch(nodeText(findClass(header, "game-header-info-date")))
+	if home != "Юность" || away != opponent || len(date) != 5 || date[3] != day.Format("2006") {
+		return time.Time{}
+	}
 	clock := nodeText(findClass(header, "game-header-info-time"))
-	return len(date) == 5 && date[3] == start.Format("2006") && stageStart(start, date[1], date[2], date[4], clock).Equal(start)
+	start := stageStart(day, date[1], date[2], date[4], clock)
+	if start.Day() != day.Day() {
+		return time.Time{}
+	}
+	return start
 }
 
 func opposingTeams(root *html.Node, class string) (string, string) {

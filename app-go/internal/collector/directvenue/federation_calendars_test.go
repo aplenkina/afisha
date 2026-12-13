@@ -26,39 +26,46 @@ func (scheduleDetailFixture) Robots(context.Context, string, string) (*robotstxt
 	return nil, nil
 }
 
-func TestYunostConfirmsStartAndVenueBeforeImport(t *testing.T) {
-	const listing = `<div class="slick-new-schedule">
-<div class="hsc-item" data-time="03.12.26"><a class="hsc-link" href="/gamecenter/42/">
-<div class="hsc-league">Betera-Экстралига</div><span class="hsc-team-name">Юность</span>
-<span class="hsc-team-name">Гомель</span><div class="hsc-match-time">17:55</div>
-</a></div>
-<div class="hsc-item" data-time="03.12.26"><a class="hsc-link" href="/gamecenter/43/">
-<div class="hsc-league">Betera-Экстралига</div><span class="hsc-team-name">Гомель</span>
-<span class="hsc-team-name">Юность</span><div class="hsc-match-time">18:30</div>
-</a></div></div>`
+func TestYunostImportsHomeMatchesFromClubCalendar(t *testing.T) {
+	const homeMatch = `<div class="scs-slide">
+<a class="gamecenter-link" href="https://hockey.by/gamecenter/442268/">
+<span class="scs-team-name">Юность</span><span class="scs-team-name">Авиатор</span>
+<div class="scs-right-date">21 дек 2026</div>
+<div class="scs-right-league"><span>Betera-Экстралига</span><span>Купить билет</span></div>
+</a></div>`
 	const details = `<div class="game-header">
-<div class="game-header-number">Betera-Экстралига, игра №10</div>
+<div class="game-header-number">Betera-Экстралига, игра №227</div>
 <div class="game-header-place">Чижовка-Арена, г. Минск</div>
-<a class="game-header-team-name">Юность</a><a class="game-header-team-name">Гомель</a>
-<div class="game-header-info-time">17:55</div>
-<div class="game-header-info-date">3 декабря 2026, Четверг</div></div>`
-	const path = "https://hockey.by/gamecenter/42/"
+<a class="game-header-team-name">Юность</a><a class="game-header-team-name">Авиатор</a>
+<div class="game-header-info-time">19:00</div>
+<div class="game-header-info-date">21 декабря 2026, Понедельник</div></div>`
+	secondHomeMatch := strings.NewReplacer("442268", "442282", "21 дек", "23 дек").Replace(homeMatch)
+	awayMatch := strings.NewReplacer("442268", "42", "Юность", "Авиатор", "Авиатор", "Юность").Replace(homeMatch)
+	listing := `<div class="slick-clubs-schedule">` + homeMatch + secondHomeMatch + awayMatch + `</div>`
+	const firstPath = "https://hockey.by/gamecenter/442268/"
+	const secondPath = "https://hockey.by/gamecenter/442282/"
 	loc := time.FixedZone("Minsk", 3*60*60)
-	now := time.Date(2026, 12, 2, 18, 30, 0, 0, loc)
-	client := scheduleDetailFixture{path: details}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, loc)
+	client := scheduleDetailFixture{
+		"https://junost.hockey.by/": listing,
+		firstPath:                   details,
+		secondPath:                  strings.NewReplacer("21 декабря", "23 декабря", "Понедельник", "Среда").Replace(details),
+	}
 	source := NewYunost("Юность", "Минск", "", client, loc)
 	result, err := source.parse(context.Background(), []byte(listing), now, nil, collector.Result{})
-	if err != nil || len(result.Events) != 1 || result.Stats.Broken != 0 || result.Stats.DetailsFailed != 0 {
+	if err != nil || len(result.Events) != 2 || result.Stats.Broken != 0 || result.Stats.DetailsFailed != 0 {
 		t.Fatalf("unexpected schedule: %+v, %v", result, err)
 	}
-	event := result.Events[0]
-	if event.ExternalID != "42" || event.VenueName != chizhovkaVenue || event.StartsAt.Format("15:04") != "17:55" || event.TicketURL != "" {
-		t.Fatalf("unexpected match: %+v", event)
+	for i, want := range []string{"2026-12-21T19:00:00+03:00", "2026-12-23T19:00:00+03:00"} {
+		event := result.Events[i]
+		if event.VenueName != chizhovkaVenue || event.StartsAt.Format(time.RFC3339) != want || event.TicketURL != "" {
+			t.Fatalf("unexpected match: %+v", event)
+		}
 	}
-	client[path] = strings.Replace(details, "17:55", "19:00", 1)
+	client[firstPath] = strings.NewReplacer("21 декабря", "22 декабря", "Понедельник", "Вторник").Replace(details)
 	result, err = source.parse(context.Background(), []byte(listing), now, nil, collector.Result{})
-	if err != nil || len(result.Events) != 0 || result.Stats.Broken != 1 {
-		t.Fatalf("a conflicting time was accepted: %+v, %v", result, err)
+	if err != nil || len(result.Events) != 1 || result.Events[0].SourceURL != secondPath || result.Stats.Broken != 1 {
+		t.Fatalf("a conflicting club date was accepted: %+v, %v", result, err)
 	}
 }
 
