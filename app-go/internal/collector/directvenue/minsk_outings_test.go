@@ -1,6 +1,8 @@
 package directvenue
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +28,7 @@ func TestMinskConcertUsesExactTimeAndOfficialTicketAction(t *testing.T) {
 	loc := time.FixedZone("Minsk", 3*60*60)
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, loc)
 	source := NewMinskConcert("Минскконцерт", "Минск", "", nil, loc)
-	result, err := source.parse([]byte(page), now, collector.Result{})
+	result, err := source.parse(context.Background(), []byte(page), now, collector.Result{})
 	if err != nil || len(result.Events) != 1 || result.Stats.Broken != 0 {
 		t.Fatalf("unexpected schedule: %+v, %v", result, err)
 	}
@@ -123,5 +125,52 @@ func TestMinskMuseumImportsOnlyConfiguredBranch(t *testing.T) {
 	session := result.Events[0]
 	if session.VenueName != venue || session.ExternalID != "42" || session.PriceMin == nil || *session.PriceMin != "30" {
 		t.Fatalf("unexpected session: %+v", session)
+	}
+}
+
+func TestMinskConcertUsesExactAlisaPerformancesAndTicketproIDs(t *testing.T) {
+	const bill = `<div class="afisha-list"><section class="month-group">
+	<div class="month-head"><h2>Декабрь 2026</h2></div>
+	<article class="event-card" data-url="` + minskConcertAlisaPath + `">
+	<h3>Приключение Алисы в космосе: Миссия Новый год</h3>
+	<div class="event-meta"><div class="row">Время уточняется</div>
+	<div class="row">Большой зал , ул. Маяковского, 129-1</div>
+	<div class="row">от 45,00 до 60,00 BYN</div></div></article></section></div>`
+	const script = `(function buildShows() {
+  const days = [
+    ["2026-12-19", ["11:00", "15:00"], { premiere: true }],
+    ["2027-01-02", ["11:00"]]
+  ];
+})();
+const TICKETPRO_EVENTS = {
+  "2026-12-19 11:00": 52306,
+  "2026-12-19 15:00": 52308,
+  "2027-01-02 11:00": 52339
+};`
+	const scriptURL = "https://sparkle.by/alisa/app.js?v=fixture"
+	client := scheduleDetailFixture{
+		"https://sparkle.by/alisa/": `<script src="https://elsewhere.invalid/alisa/app.js"></script><script src="app.js?v=fixture"></script>`,
+		scriptURL:                   script,
+	}
+	loc := time.FixedZone("Minsk", 10800)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, loc)
+	source := NewMinskConcert("Минскконцерт", "Минск", "", client, loc)
+	result, err := source.parse(context.Background(), []byte(bill), now, collector.Result{})
+	if err != nil || len(result.Events) != 2 || result.Stats.Broken != 0 {
+		t.Fatalf("unexpected schedule: %+v, %v", result, err)
+	}
+	first, second := result.Events[0], result.Events[1]
+	if first.ExternalID == second.ExternalID || first.StartsAt.Format(time.RFC3339) != "2026-12-19T11:00:00+03:00" ||
+		second.StartsAt.Format(time.RFC3339) != "2026-12-19T15:00:00+03:00" ||
+		first.TicketURL != "https://ticketpro.by/ru/widget-entry/event/52306" ||
+		second.TicketURL != "https://ticketpro.by/ru/widget-entry/event/52308" ||
+		first.PriceMin == nil || *first.PriceMin != "45.00" || first.PriceMax == nil || *first.PriceMax != "60.00" {
+		t.Fatalf("unexpected performances: %+v / %+v", first, second)
+	}
+
+	client[scriptURL] = strings.Replace(script, "52308", "52306", 1)
+	result, err = source.parse(context.Background(), []byte(bill), now, collector.Result{})
+	if err != nil || len(result.Events) != 0 || result.Stats.Broken != 1 || result.AllowEmpty {
+		t.Fatalf("duplicate Ticketpro ID was accepted: %+v, %v", result, err)
 	}
 }
