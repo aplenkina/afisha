@@ -39,10 +39,10 @@ func (c *MinskConcert) Collect(ctx context.Context) (collector.Result, error) {
 	if err != nil {
 		return result, err
 	}
-	return c.parse(body, time.Now(), result)
+	return c.parse(ctx, body, time.Now(), result)
 }
 
-func (c *MinskConcert) parse(body []byte, now time.Time, result collector.Result) (collector.Result, error) {
+func (c *MinskConcert) parse(ctx context.Context, body []byte, now time.Time, result collector.Result) (collector.Result, error) {
 	root, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return result, err
@@ -64,20 +64,26 @@ func (c *MinskConcert) parse(body []byte, now time.Time, result collector.Result
 				continue
 			}
 			cards++
-			c.readCard(card, month, now, &result, updates)
+			c.readCard(ctx, card, month, now, &result, updates)
 		}
 	}
 	if cards == 0 && findClass(calendar, "afisha-empty") == nil {
 		return result, fmt.Errorf("в афише Минскконцерта не найдены карточки")
 	}
 	discardConflicts(&result)
-	result.AllowEmpty = len(result.Events) == 0 && result.Stats.Broken == 0
+	result.AllowEmpty = len(result.Events) == 0 &&
+		result.Stats.Broken+result.Stats.DetailsFailed+result.Stats.PagesBlocked+result.Stats.PagesFailed == 0
 	return result, nil
 }
 
-func (c *MinskConcert) readCard(card *html.Node, month, now time.Time, result *collector.Result, updates sessionUpdates) {
+func (c *MinskConcert) readCard(ctx context.Context, card *html.Node, month, now time.Time, result *collector.Result, updates sessionUpdates) {
 	meta := findClass(card, "event-meta")
 	rows := concertMetadata(meta)
+	path := sourcePath(c.origin, attribute(card, "data-url"))
+	if path == minskConcertAlisaPath {
+		c.readAlisa(ctx, nodeText(findElement(card, "h3")), rows, now, result, updates)
+		return
+	}
 	date := findClass(card, "date-badge")
 	day := nodeText(findClass(date, "d"))
 	clock, _, _ := strings.Cut(rows.clock, " · ")
@@ -89,7 +95,6 @@ func (c *MinskConcert) readCard(card *html.Node, month, now time.Time, result *c
 		return
 	}
 	title := nodeText(findElement(card, "h3"))
-	path := sourcePath(c.origin, attribute(card, "data-url"))
 	venue, address := minskConcertVenue(rows.venue)
 	if title == "" || !minskConcertPath.MatchString(path) || venue == "" {
 		result.Stats.Broken++
