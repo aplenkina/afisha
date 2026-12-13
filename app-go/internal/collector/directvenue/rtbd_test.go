@@ -38,3 +38,25 @@ func TestRTBDChecksWeekdayAcrossYearBoundary(t *testing.T) {
 		t.Fatalf("calendar mismatch was accepted: %+v, %v", result, err)
 	}
 }
+
+func TestRTBDReadsAllScheduleTabsWithinFourteenDays(t *testing.T) {
+	loc := time.FixedZone("Minsk", 3*60*60)
+	now := time.Date(2026, 12, 27, 19, 0, 0, 0, loc)
+	source := NewRTBD("РТБД", "Минск", "", nil, loc)
+
+	december := strings.NewReplacer(
+		">02<", ">27<", ">сту<", ">сне<", ">Сбт<", ">Няд<", "data=42", "data=41",
+	).Replace(rtbdBillFixture)
+	atEnd := strings.NewReplacer(">02<", ">10<", ">Сбт<", ">Няд<", "data=42", "data=43").Replace(rtbdBillFixture)
+	february := strings.NewReplacer(">сту<", ">лют<", "data=42", "data=44").Replace(rtbdBillFixture)
+	page := december + rtbdBillFixture + rtbdBillFixture + atEnd + february
+	result, err := source.parse([]byte(page), now, collector.Result{})
+	if err != nil || len(result.Events) != 2 || result.Stats.Broken != 0 {
+		t.Fatalf("unexpected result: %+v, %v", result, err)
+	}
+	for i, want := range []string{"2026-12-27T19:00:00+03:00", "2027-01-02T19:00:00+03:00"} {
+		if got := result.Events[i].StartsAt.Format(time.RFC3339); got != want {
+			t.Errorf("event %d starts at %s, want %s", i, got, want)
+		}
+	}
+}

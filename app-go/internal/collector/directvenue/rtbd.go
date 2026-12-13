@@ -54,45 +54,24 @@ func (s *RTBD) parse(body []byte, now time.Time, result collector.Result) (colle
 	if err != nil {
 		return result, err
 	}
-	calendar := findClass(root, "tce-event-grid")
-	if calendar == nil {
-		return result, fmt.Errorf("в афише РТБД не найдено расписание")
-	}
-
 	until := now.AddDate(0, 0, 14)
 	updates := sessionUpdates{}
+	foundCalendar := false
 	cards := 0
-	for card := range calendar.Descendants() {
-		if !hasClass(card, "tce-event-card") {
+	for calendar := range root.Descendants() {
+		if !hasClass(calendar, "tce-event-grid") {
 			continue
 		}
-		cards++
-		notice := nodeText(findClass(card, "tce-event-status"))
-		if notice != "" {
-			status := announcedStatus(notice)
-			id, _ := rtbdTicket(card)
-			path := sourcePath(s.origin, attribute(findClass(card, "tce-event-title__link"), "href"))
-			if id == "" || status == "" || !strings.HasPrefix(path, "/spectacles/") {
-				result.Stats.Broken++
-				continue
+		foundCalendar = true
+		for card := range calendar.Descendants() {
+			if hasClass(card, "tce-event-card") {
+				cards++
+				s.readCard(card, now, until, &result, updates)
 			}
-			updates.add(&result, statusUpdate(s.name, id, s.origin+path, status, notice, now))
-			continue
 		}
-		start, end, inWindow, valid := rtbdDate(card, now, until)
-		if !valid {
-			result.Stats.Broken++
-			continue
-		}
-		if !inWindow {
-			continue
-		}
-		event, ok := s.rtbdEvent(card, start, end, now)
-		if !ok {
-			result.Stats.Broken++
-			continue
-		}
-		updates.add(&result, event)
+	}
+	if !foundCalendar {
+		return result, fmt.Errorf("в афише РТБД не найдено расписание")
 	}
 	if cards == 0 {
 		return result, fmt.Errorf("в расписании РТБД не найдены карточки")
@@ -100,6 +79,34 @@ func (s *RTBD) parse(body []byte, now time.Time, result collector.Result) (colle
 	discardConflicts(&result)
 	result.AllowEmpty = len(result.Events) == 0 && result.Stats.Broken == 0
 	return result, nil
+}
+
+func (s *RTBD) readCard(card *html.Node, now, until time.Time, result *collector.Result, updates sessionUpdates) {
+	if notice := nodeText(findClass(card, "tce-event-status")); notice != "" {
+		status := announcedStatus(notice)
+		id, _ := rtbdTicket(card)
+		path := sourcePath(s.origin, attribute(findClass(card, "tce-event-title__link"), "href"))
+		if id == "" || status == "" || !strings.HasPrefix(path, "/spectacles/") {
+			result.Stats.Broken++
+			return
+		}
+		updates.add(result, statusUpdate(s.name, id, s.origin+path, status, notice, now))
+		return
+	}
+	start, end, inWindow, valid := rtbdDate(card, now, until)
+	if !valid {
+		result.Stats.Broken++
+		return
+	}
+	if !inWindow {
+		return
+	}
+	event, ok := s.rtbdEvent(card, start, end, now)
+	if !ok {
+		result.Stats.Broken++
+		return
+	}
+	updates.add(result, event)
 }
 
 func rtbdDate(card *html.Node, now, until time.Time) (start time.Time, end *time.Time, inWindow, valid bool) {
