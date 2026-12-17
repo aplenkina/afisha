@@ -26,7 +26,11 @@ func TestPrizmaAnchorsRelativeDatesToCurrentOfficialListing(t *testing.T) {
 	const path = "https://prizmacinema.by/example.-film/"
 	loc := time.FixedZone("Minsk", 3*60*60)
 	now := time.Date(2026, 12, 31, 18, 30, 0, 0, loc)
-	source := NewPrizma("Prizma", "Минск", "", scheduleDetailFixture{path: details}, loc)
+	source := NewPrizma("Prizma", "Минск", "", scheduleDetailFixture{
+		path:                       details,
+		"https://prizmacinema.by/": `<div class="mainslider__item"><div class="h1">Субтитры</div><div class="card__btns"><a href="example.-film/"></a></div></div>`,
+		"https://prizmacinema.by/prizma-cinema-mood/": `<div class="card__time">Нет доступных сеансов</div>`,
+	}, loc)
 	result, err := source.parse(context.Background(), []byte(listing), now, nil, collector.Result{})
 	if err != nil || len(result.Events) != 2 || result.Stats.Broken != 1 {
 		t.Fatalf("unexpected schedule: %+v, %v", result, err)
@@ -69,5 +73,32 @@ func TestBogdanovichMuseumImportsOnlyMuseumAuthoredEvents(t *testing.T) {
 	result, err = source.parse(context.Background(), []byte(listing), now, nil, collector.Result{})
 	if err != nil || len(result.Events) != 0 || result.Stats.Broken != 1 {
 		t.Fatalf("a conflicting venue was accepted: %+v, %v", result, err)
+	}
+}
+
+func TestPrizmaIncludesHomeAndMoodWithinFourteenDays(t *testing.T) {
+	const origin = "https://prizmacinema.by"
+	const listing = `<input class="filter__dateinput" value="2026-12-17">
+<div class="films__row"><div class="films__item"><div class="films__overlay">
+<a class="films__link" href="regular/"></a><div class="films__title">Фильм</div></div></div></div>`
+	const details = `<div class="card__toptext"><h1>Один дома</h1></div><div class="card__time">
+<div class="card__time-block"><div class="card__time-day">Четверг, 24 декабря</div>
+<div class="card__time-item" data-seance-id="111111111111111111111111" data-current-cinema-id="9679">18:00</div></div>
+<div class="card__time-block"><div class="card__time-day">Четверг, 31 декабря</div>
+<div class="card__time-item" data-seance-id="222222222222222222222222" data-current-cinema-id="9679">19:00</div></div></div>`
+	pages := scheduleDetailFixture{
+		origin + "/":                    `<div class="mainslider__item"><div class="h1">Один дома</div><div class="card__btns"><a href="home/"></a></div></div>`,
+		origin + "/prizma-cinema-mood/": `<div class="card__time"><a class="card__time-item" href="https://prizmacinema.by/charlie/">Чарли</a></div>`,
+		origin + "/regular/":            `<div class="card__toptext"><h1>Фильм</h1></div><div class="card__time">Нет доступных сеансов</div>`,
+		origin + "/home/":               details,
+		origin + "/charlie/":            strings.NewReplacer("Один дома", "Чарли", "Четверг, 24 декабря", "Суббота, 19 декабря", "18:00", "18:50", "111111111111111111111111", "333333333333333333333333").Replace(details),
+	}
+	loc := time.FixedZone("Minsk", 3*60*60)
+	now := time.Date(2026, 12, 17, 18, 30, 0, 0, loc)
+	source := NewPrizma("Prizma", "Минск", "", pages, loc)
+	result, err := source.parse(context.Background(), []byte(listing), now, nil, collector.Result{})
+	if err != nil || len(result.Events) != 2 || result.Stats.Broken != 0 || result.Stats.DetailsFailed != 0 ||
+		result.Events[0].StartsAt.Format("02 15:04") != "24 18:00" || result.Events[1].SourceURL != origin+"/charlie/" {
+		t.Fatalf("unexpected schedule: %+v, %v", result, err)
 	}
 }

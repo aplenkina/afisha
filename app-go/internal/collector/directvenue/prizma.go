@@ -60,14 +60,40 @@ func (c *Prizma) parse(ctx context.Context, body []byte, now time.Time, rules *r
 	if calendar == nil || findClass(calendar, "films__item") == nil {
 		return result, fmt.Errorf("не найдены карточки фильмов Prizma Cinema")
 	}
-	updates := sessionUpdates{}
-	seen := map[string]bool{}
-	for card := range calendar.Descendants() {
-		if !hasClass(card, "films__item") {
+	cards := prizmaCards(calendar)
+	for _, path := range []string{"/", "/prizma-cinema-mood/"} {
+		page := c.listingSource
+		page.path = path
+		body, err := page.loadWithRules(ctx, &result.Stats, rules)
+		if err != nil {
+			return result, err
+		}
+		root, err := html.Parse(bytes.NewReader(body))
+		if err != nil {
+			return result, err
+		}
+		if path == "/" {
+			cards = append(cards, prizmaCards(root)...)
 			continue
 		}
-		path := sourcePath(c.origin, attribute(findClass(card, "films__link"), "href"))
-		title := nodeText(findClass(findClass(card, "films__overlay"), "films__title"))
+		times := findClass(root, "card__time")
+		if times == nil {
+			return result, fmt.Errorf("не найдено расписание Prizma Cinema Mood")
+		}
+		for link := range times.Descendants() {
+			if link.Data == "a" && hasClass(link, "card__time-item") {
+				cards = append(cards, prizmaCard{attribute(link, "href"), nodeText(link)})
+			}
+		}
+	}
+	updates := sessionUpdates{}
+	seen := map[string]bool{}
+	for _, card := range cards {
+		path := sourcePath(c.origin, card.href)
+		if path == "/prizma-cinema-mood/" {
+			continue
+		}
+		title := card.title
 		if !prizmaFilmPath.MatchString(path) || title == "" {
 			result.Stats.Broken++
 			continue
@@ -86,6 +112,27 @@ func (c *Prizma) parse(ctx context.Context, body []byte, now time.Time, rules *r
 	result.AllowEmpty = len(result.Events) == 0 && result.Stats.Broken == 0 &&
 		result.Stats.DetailsFailed == 0 && result.Stats.PagesBlocked == 0
 	return result, nil
+}
+
+type prizmaCard struct {
+	href, title string
+}
+
+func prizmaCards(root *html.Node) []prizmaCard {
+	var cards []prizmaCard
+	for card := range root.Descendants() {
+		switch {
+		case hasClass(card, "films__item"):
+			link := findClass(card, "films__link")
+			title := findClass(findClass(card, "films__overlay"), "films__title")
+			cards = append(cards, prizmaCard{attribute(link, "href"), nodeText(title)})
+		case hasClass(card, "mainslider__item"):
+			link := findElement(findClass(card, "card__btns"), "a")
+			title := findClass(card, "h1")
+			cards = append(cards, prizmaCard{attribute(link, "href"), nodeText(title)})
+		}
+	}
+	return cards
 }
 
 func (c *Prizma) readFilm(ctx context.Context, path, title string, today, now time.Time, result *collector.Result, updates sessionUpdates) {
@@ -117,11 +164,14 @@ func (c *Prizma) readFilm(ctx context.Context, path, title string, today, now ti
 			continue
 		}
 		date := prizmaDate(nodeText(findClass(block, "card__time-day")), today)
-		if date.Before(today) || !date.After(last) || !date.Before(today.AddDate(0, 0, 7)) {
+		if date.Before(today) || !date.After(last) {
 			result.Stats.Broken++
 			continue
 		}
 		last = date
+		if date.After(today.AddDate(0, 0, stageWindowDays)) {
+			continue
+		}
 		c.readTimes(block, date, now, title, filmURL, result, updates)
 	}
 }
