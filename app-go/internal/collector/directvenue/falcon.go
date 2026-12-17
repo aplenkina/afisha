@@ -5,20 +5,25 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"afisha/internal/collector"
 
+	"github.com/temoto/robotstxt"
 	"golang.org/x/net/html"
 )
 
 const (
-	falconVenue       = "Falcon Club Бутик Кино"
-	falconListingPath = "/butik-kino/raspisanie/"
+	falconVenue     = "Falcon Club Бутик Кино"
+	falconRepertory = "/butik-kino/repertuar/"
 )
 
-var falconHall = regexp.MustCompile(`(?i)^зал\s*№\s*([1-9][0-9]?)$`)
+var (
+	falconHall     = regexp.MustCompile(`(?i)^зал\s*№\s*([1-9][0-9]?)(?:\s*\([^()]+\))?$`)
+	falconFilmPath = regexp.MustCompile(`^/butik-kino/repertuar/[a-z0-9][a-z0-9_-]*/$`)
+)
 
 type Falcon struct {
 	listingSource
@@ -28,154 +33,152 @@ type Falcon struct {
 func NewFalcon(name, city, agent string, client sourceClient, location *time.Location) *Falcon {
 	return &Falcon{listingSource: listingSource{
 		slug: "falcon-cinema", name: name, city: city, origin: "https://falconclub.by",
-		path: falconListingPath + "showtimes/", agent: agent, client: client,
+		path: "/butik-kino/", agent: agent, client: client,
 	}, location: location}
 }
 
 func (c *Falcon) Collect(ctx context.Context) (collector.Result, error) {
 	var result collector.Result
-	body, err := c.load(ctx, &result.Stats)
+	rules, err := c.client.Robots(ctx, c.origin, c.agent)
 	if err != nil {
 		return result, err
 	}
-	return c.parse(body, time.Now(), result)
+	return c.collect(ctx, time.Now(), rules, result)
 }
 
-func (c *Falcon) parse(body []byte, now time.Time, result collector.Result) (collector.Result, error) {
-	root, err := html.Parse(bytes.NewReader(body))
-	if err != nil {
-		return result, err
+func (c *Falcon) collect(ctx context.Context, now time.Time, rules *robotstxt.Group, result collector.Result) (collector.Result, error) {
+	paths := map[string]bool{}
+	for _, path := range []string{c.path, falconRepertory} {
+		listing := c.listingSource
+		listing.path = path
+		body, err := listing.loadWithRules(ctx, &result.Stats, rules)
+		if err != nil {
+			return result, err
+		}
+		if err := c.findFilms(body, paths); err != nil {
+			return result, fmt.Errorf("%s: %w", path, err)
+		}
 	}
-	calendar := findClass(root, "b-services-item")
-	if calendar == nil {
-		return result, fmt.Errorf("не найдено расписание Falcon Club")
+	films := make([]string, 0, len(paths))
+	for path := range paths {
+		films = append(films, path)
 	}
+	slices.Sort(films)
+
 	now = now.In(c.location)
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, c.location)
+	// Include all showtimes on the last calendar day of advance sales.
+	until := time.Date(now.Year(), now.Month(), now.Day()+stageWindowDays+1, 0, 0, 0, 0, c.location)
 	updates := sessionUpdates{}
-	slots := map[string]string{}
-	lastDay := time.Time{}
-	for table := range calendar.Descendants() {
-		if table.Type != html.ElementNode || table.Data != "table" {
+	for _, path := range films {
+		if rules != nil && !rules.Test(path) {
+			result.Stats.PagesBlocked++
 			continue
 		}
-		date, err := c.readDay(table, now, lastDay, &result, updates, slots)
+		filmURL := c.origin + path
+		body, err := c.client.Get(ctx, filmURL)
 		if err != nil {
-			return collector.Result{Stats: result.Stats}, err
+			result.Stats.DetailsFailed++
+			continue
 		}
-		lastDay = date
-	}
-	if lastDay.IsZero() {
-		return result, fmt.Errorf("в расписании Falcon Club не найдены таблицы сеансов")
-	}
-	if lastDay.Before(today) {
-		return result, fmt.Errorf("расписание Falcon Club не содержит актуальных дат")
+		c.readFilm(body, filmURL, now, until, &result, updates)
 	}
 	discardConflicts(&result)
-	result.AllowEmpty = len(result.Events) == 0 && result.Stats.Broken == 0
+	if len(result.Events) == 0 && result.Stats.Broken == 0 && result.Stats.DetailsFailed == 0 && result.Stats.PagesBlocked == 0 {
+		return result, fmt.Errorf("карточки Falcon Club не содержат актуальных сеансов")
+	}
 	return result, nil
 }
 
-func (c *Falcon) readDay(table *html.Node, now, lastDay time.Time, result *collector.Result, updates sessionUpdates, slots map[string]string) (time.Time, error) {
-	body := findElement(table, "tbody")
-	if body == nil {
-		return time.Time{}, fmt.Errorf("в таблице Falcon Club нет строк")
+func (c *Falcon) findFilms(body []byte, paths map[string]bool) error {
+	root, err := html.Parse(bytes.NewReader(body))
+	if err != nil {
+		return err
 	}
-	header := findElement(body, "tr")
-	date, halls := falconHeader(header, now)
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, c.location)
-	if date.IsZero() || len(halls) == 0 || !date.After(lastDay) ||
-		(lastDay.IsZero() && date.After(today.AddDate(0, 0, 1))) ||
-		date.Before(today.AddDate(0, 0, -1)) || !date.Before(today.AddDate(0, 0, stageWindowDays)) {
-		return time.Time{}, fmt.Errorf("в расписании Falcon Club не удалось подтвердить даты или номера залов")
+	found := false
+	for node := range root.Descendants() {
+		if node.Type != html.ElementNode || node.Data != "a" {
+			continue
+		}
+		path := sourcePath(c.origin, attribute(node, "href"))
+		if !falconFilmPath.MatchString(path) || path == falconRepertory+"na-yazyke-originala/" {
+			continue
+		}
+		paths[path] = true
+		found = true
 	}
-	metadataRows := 2
-	for row := header.NextSibling; row != nil; row = row.NextSibling {
-		if row.Type != html.ElementNode || row.Data != "tr" {
-			continue
-		}
-		cells := tableCells(row)
-		if metadataRows > 0 && len(cells) == len(halls) {
-			metadataRows--
-			continue
-		}
-		metadataRows = 0
-		if len(cells) != len(halls)+1 {
-			result.Stats.Broken++
-			continue
-		}
-		title := nodeText(cells[0])
-		if title == "" {
-			result.Stats.Broken++
-			continue
-		}
-		for column, hall := range halls {
-			c.readTimes(cells[column+1], date, now, title, hall, result, updates, slots)
-		}
+	if !found {
+		return fmt.Errorf("не найдены карточки фильмов Falcon Club")
 	}
-	return date, nil
+	return nil
 }
 
-func falconHeader(row *html.Node, now time.Time) (time.Time, []string) {
-	if row == nil {
-		return time.Time{}, nil
-	}
-	cells := tableCells(row)
-	if len(cells) < 2 {
-		return time.Time{}, nil
-	}
-	day, month, ok := strings.Cut(nodeText(cells[0]), " ")
-	if !ok {
-		return time.Time{}, nil
-	}
-	date := localCalendarStart(stageMonth(month, now), day, month, "00:00")
-	var halls []string
-	seen := map[string]bool{}
-	for _, cell := range cells[1:] {
-		number := falconHall.FindStringSubmatch(nodeText(cell))
-		if len(number) != 2 || seen[number[1]] {
-			return time.Time{}, nil
+func falconTitle(root *html.Node) string {
+	var parts []string
+	if heading := findElement(root, "h1"); heading != nil {
+		for child := range heading.ChildNodes() {
+			if child.Type == html.TextNode {
+				parts = append(parts, child.Data)
+			}
 		}
-		seen[number[1]] = true
-		halls = append(halls, "Зал №"+number[1])
 	}
-	return date, halls
+	return strings.Join(strings.Fields(strings.Join(parts, " ")), " ")
 }
 
-func (c *Falcon) readTimes(cell *html.Node, date, now time.Time, title, hall string, result *collector.Result, updates sessionUpdates, slots map[string]string) {
-	for node := range cell.Descendants() {
-		if node.Type != html.ElementNode || node.Data != "b" {
-			continue
+func (c *Falcon) readFilm(body []byte, filmURL string, now, until time.Time, result *collector.Result, updates sessionUpdates) {
+	root, err := html.Parse(bytes.NewReader(body))
+	if err != nil {
+		result.Stats.Broken++
+		return
+	}
+	title := falconTitle(root)
+	schedule := findClass(root, "b-table-wrapper")
+	if title == "" || schedule == nil || attribute(schedule, "id") != "b-table-calendar" {
+		result.Stats.Broken++
+		return
+	}
+	for node := range schedule.Descendants() {
+		if node.Type == html.ElementNode && node.Data == "a" && hasClass(node, "b-show") {
+			c.readSlot(node, title, filmURL, now, until, result, updates)
 		}
-		hm, err := time.Parse("15:04", nodeText(node))
-		if err != nil {
-			result.Stats.Broken++
-			continue
-		}
-		start := date.Add(time.Duration(hm.Hour())*time.Hour + time.Duration(hm.Minute())*time.Minute)
-		if !inStageWindow(start, now, &result.Stats) {
-			continue
-		}
-		format := falconFormat(node)
-		id := sessionHash(hall + "|" + start.Format(time.RFC3339))
-		if previous, found := slots[id]; found && previous != title+"|"+format {
-			if index := updates[id]; index >= 0 {
+	}
+}
+
+func (c *Falcon) readSlot(slot *html.Node, title, filmURL string, now, until time.Time, result *collector.Result, updates sessionUpdates) {
+	start, err := time.ParseInLocation("2006-01-02 15:04:05", attribute(slot, "data-date")+" "+attribute(slot, "data-time"), c.location)
+	hallNumber := falconHall.FindStringSubmatch(strings.Join(strings.Fields(attribute(slot, "data-eventname")), " "))
+	if err != nil || len(hallNumber) != 2 || start.Format("15:04") != nodeText(slot) {
+		result.Stats.Broken++
+		return
+	}
+	if start.Before(now) {
+		result.Stats.Past++
+		return
+	}
+	if !start.Before(until) {
+		return
+	}
+	hall := "Зал №" + hallNumber[1]
+	id := sessionHash(hall + "|" + start.Format(time.RFC3339))
+	format := falconFormat(slot)
+	if index, found := updates[id]; found {
+		if index >= 0 {
+			previous := result.Events[index]
+			if previous.SourceURL != filmURL || previous.Observation.Notice != format {
 				result.Events[index] = collector.Event{}
 				updates[id] = -1
 				result.Stats.Broken++
 			}
-			continue
 		}
-		slots[id] = title + "|" + format
-		event := collector.Event{
-			ExternalID: id, Slug: c.slug + "-" + id, Title: title,
-			SourceURL: c.origin + falconListingPath, CategoryAlias: "cinema",
-			VenueName: falconVenue, Address: "пр-т Победителей, 20", StartsAt: start,
-		}
-		event = c.observed(event, falconVenue+", "+hall, now)
-		event.Observation.Notice = format
-		updates.add(result, event)
+		return
 	}
+	event := collector.Event{
+		ExternalID: id, Slug: c.slug + "-" + id, Title: title,
+		SourceURL: filmURL, CategoryAlias: "cinema",
+		VenueName: falconVenue, Address: "пр-т Победителей, 20", StartsAt: start,
+	}
+	event = c.observed(event, falconVenue+", "+hall, now)
+	event.Observation.Notice = format
+	updates.add(result, event)
 }
 
 func falconFormat(clock *html.Node) string {
