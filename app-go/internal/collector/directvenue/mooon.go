@@ -138,8 +138,14 @@ func (c *Mooon) showStart(show mooonShow) (time.Time, bool) {
 	if err != nil {
 		return time.Time{}, false
 	}
+	// The mirrored UTC fields can both contain the cinema's displayed local clock.
+	if instant.Equal(wallClock) && strings.HasSuffix(show.Timestamp, "Z") && strings.HasSuffix(show.Start, "Z") {
+		return time.Date(wallClock.Year(), wallClock.Month(), wallClock.Day(), wallClock.Hour(),
+			wallClock.Minute(), wallClock.Second(), wallClock.Nanosecond(), c.location), true
+	}
+
 	start := instant.In(c.location)
-	// The site encodes its displayed local clock with a Z suffix as a separate field.
+	// The older format sends the instant separately from the displayed local clock.
 	const clock = "2006-01-02T15:04:05"
 	return start, start.Format(clock) == wallClock.Format(clock)
 }
