@@ -56,7 +56,10 @@ func unionKey(value string) string {
 
 func (s unionSeries) matches(e collector.Event, city string) bool {
 	venue := unionKey(e.VenueName)
-	return slices.Contains(e.CityHints, city) && unionKey(e.Title) == unionKey(s.title) &&
+	sameCity := slices.ContainsFunc(e.CityHints, func(hint string) bool {
+		return strings.EqualFold(strings.TrimSpace(hint), city)
+	})
+	return sameCity && unionKey(e.Title) == unionKey(s.title) &&
 		(venue == "дкпрофсоюзов" || venue == "дворецкультурыпрофсоюзов" || venue == "республиканскийдворецкультурыпрофсоюзов")
 }
 

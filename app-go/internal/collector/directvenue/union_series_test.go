@@ -33,7 +33,7 @@ func TestUnionSeriesRequiresDatedTicketsAndCombinesCalendars(t *testing.T) {
 	}
 	loc := time.FixedZone("Minsk", 3*60*60)
 	now := time.Date(2026, 12, 18, 11, 0, 0, 0, loc)
-	source := NewUnionPalace("Дворец", "Минск", "", pages, loc)
+	source := NewUnionPalace("Дворец", "минск", "", pages, loc)
 	run := func() collector.Result {
 		result, err := source.parse(context.Background(), []byte(listing), now, collector.Result{})
 		if err != nil {
