@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	stdhtml "html"
 	"net/url"
 	"strings"
 	"time"
@@ -54,12 +55,11 @@ func (s *Skyline) parse(body []byte, now time.Time, result collector.Result) (co
 		return result, err
 	}
 	filmPaths := s.filmPaths(root)
-	until := now.AddDate(0, 0, 7)
 	updates := sessionUpdates{}
 	var lastDay time.Time
 	for _, index := range films {
 		film := payload.object(index)
-		title := payload.text(film["name"])
+		title := strings.Join(strings.Fields(stdhtml.UnescapeString(payload.text(film["name"]))), " ")
 		path := filmPaths[payload.text(film["slug"])]
 		sessions, ok := payload.references(film["sessions"])
 		if title == "" || path == "" || !ok {
@@ -83,9 +83,6 @@ func (s *Skyline) parse(body []byte, now time.Time, result collector.Result) (co
 			if dayEnd.After(lastDay) {
 				lastDay = dayEnd
 			}
-			if !start.Before(until) {
-				continue
-			}
 			event := collector.Event{
 				ExternalID: id, Slug: s.slug + "-" + id, Title: title, SourceURL: s.origin + path,
 				CategoryAlias: "cinema", VenueName: skylineVenue, Address: "ул. Бобруйская, 6", StartsAt: start,
@@ -95,10 +92,7 @@ func (s *Skyline) parse(body []byte, now time.Time, result collector.Result) (co
 	}
 	discardConflicts(&result)
 	if lastDay.After(now) && result.Stats.Broken == 0 {
-		if lastDay.Before(until) {
-			until = lastDay
-		}
-		result.Coverage = &collector.ScheduleCoverage{CheckedAt: now, From: now, Until: until}
+		result.Coverage = &collector.ScheduleCoverage{CheckedAt: now, From: now, Until: lastDay}
 	}
 	result.AllowEmpty = len(result.Events) == 0 && result.Stats.Broken == 0
 	return result, nil
