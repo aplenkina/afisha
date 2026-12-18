@@ -145,8 +145,12 @@ func TestUnionPalaceSeparatesShowtimesAndKeepsExplicitDuration(t *testing.T) {
 </div>`
 	loc := time.FixedZone("Minsk", 3*60*60)
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, loc)
-	source := NewUnionPalace("Дворец культуры профсоюзов", "Минск", "", nil, loc)
-	result, err := source.parse([]byte(listing), now, collector.Result{})
+	pages := scheduleDetailFixture{
+		"https://rdkp.by/afisha/family-show/": `<header class="event-header"><dl><dt>10 декабря 2026 года</dt></dl></header>`,
+		"https://rdkp.by/afisha/koncert%21/":  `<header class="event-header"><dl><dt>11 декабря 2026 год</dt></dl></header>`,
+	}
+	source := NewUnionPalace("Дворец культуры профсоюзов", "Минск", "", pages, loc)
+	result, err := source.parse(context.Background(), []byte(listing), now, collector.Result{})
 	if err != nil || len(result.Events) != 3 || result.Stats.Broken != 0 {
 		t.Fatalf("unexpected schedule: %+v, %v", result, err)
 	}

@@ -123,7 +123,7 @@ func (c *RGUORBasketball) readReport(ctx context.Context, path, id string, from,
 			return
 		case tournament != "":
 			if date := basketballDay.FindStringSubmatch(heading); len(date) == 4 {
-				day = russianBasketballDate(date[1], date[2], date[3], c.location)
+				day = russianCalendarDate(date[1], date[2], date[3], c.location)
 				if day.Before(from) || !day.Before(until) {
 					day = time.Time{}
 					result.Stats.Broken++
@@ -182,19 +182,10 @@ func basketballRange(summary string, loc *time.Location) (time.Time, time.Time, 
 	if len(value) != 5 {
 		return time.Time{}, time.Time{}, false
 	}
-	from := russianBasketballDate(value[1], value[3], value[4], loc)
-	end := russianBasketballDate(value[2], value[3], value[4], loc)
+	from := russianCalendarDate(value[1], value[3], value[4], loc)
+	end := russianCalendarDate(value[2], value[3], value[4], loc)
 	if from.IsZero() || end.IsZero() || end.Before(from) {
 		return time.Time{}, time.Time{}, false
 	}
 	return from, end.AddDate(0, 0, 1), true
-}
-
-func russianBasketballDate(day, month, year string, loc *time.Location) time.Time {
-	number := russianGenitiveMonth[strings.ToLower(month)]
-	period, err := time.ParseInLocation("2006-01", fmt.Sprintf("%s-%02d", year, number), loc)
-	if err != nil {
-		return time.Time{}
-	}
-	return localCalendarStart(period, day, month, "00:00")
 }

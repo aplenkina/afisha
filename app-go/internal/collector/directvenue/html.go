@@ -8,6 +8,8 @@ import (
 	"golang.org/x/net/html"
 )
 
+var bezKassiraEventPath = regexp.MustCompile(`^/[a-z0-9-]+-([1-9][0-9]{0,17})/$`)
+
 var ticketProEventPath = regexp.MustCompile(`^/(?:ru/event|bilety-na-koncert)/[a-z0-9-]+/?$`)
 
 func ticketProEventURL(root *html.Node) string {
