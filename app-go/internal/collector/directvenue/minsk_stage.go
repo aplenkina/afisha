@@ -3,6 +3,7 @@ package directvenue
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -174,4 +175,13 @@ func stageEnd(start time.Time, text string) *time.Time {
 	}
 	end := start.Add(duration)
 	return &end
+}
+
+func russianCalendarDate(day, month, year string, loc *time.Location) time.Time {
+	number := russianGenitiveMonth[strings.ToLower(month)]
+	period, err := time.ParseInLocation("2006-01", fmt.Sprintf("%s-%02d", year, number), loc)
+	if err != nil {
+		return time.Time{}
+	}
+	return localCalendarStart(period, day, month, "00:00")
 }

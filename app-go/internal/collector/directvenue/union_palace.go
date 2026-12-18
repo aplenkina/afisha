@@ -41,10 +41,10 @@ func (c *UnionPalace) Collect(ctx context.Context) (collector.Result, error) {
 	if err != nil {
 		return result, err
 	}
-	return c.parse(body, time.Now(), result)
+	return c.parse(ctx, body, time.Now(), result)
 }
 
-func (c *UnionPalace) parse(body []byte, now time.Time, result collector.Result) (collector.Result, error) {
+func (c *UnionPalace) parse(ctx context.Context, body []byte, now time.Time, result collector.Result) (collector.Result, error) {
 	root, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return result, err
@@ -57,15 +57,20 @@ func (c *UnionPalace) parse(body []byte, now time.Time, result collector.Result)
 	updates := sessionUpdates{}
 	for card := range calendar.Descendants() {
 		if card.Data == "a" && hasClass(card, "card") {
-			c.readCard(card, now, &result, updates)
+			c.readCard(ctx, card, now, &result, updates)
 		}
 	}
 	discardConflicts(&result)
-	result.AllowEmpty = len(result.Events) == 0 && result.Stats.Broken == 0
+	if result.Stats.Broken == 0 && result.Stats.PagesFailed == 0 && result.Stats.PagesBlocked == 0 && result.Stats.DetailsFailed == 0 {
+		result.AllowEmpty = len(result.Events) == 0
+		if len(result.Events) > 0 {
+			result.Coverage = &collector.ScheduleCoverage{CheckedAt: now, From: now, Until: now.AddDate(0, 0, stageWindowDays)}
+		}
+	}
 	return result, nil
 }
 
-func (c *UnionPalace) readCard(card *html.Node, now time.Time, result *collector.Result, updates sessionUpdates) {
+func (c *UnionPalace) readCard(ctx context.Context, card *html.Node, now time.Time, result *collector.Result, updates sessionUpdates) {
 	title := nodeText(findClass(card, "card-title"))
 	path := sourcePath(c.origin, attribute(card, "href"))
 	details := findClass(card, "card-details")
@@ -74,22 +79,41 @@ func (c *UnionPalace) readCard(card *html.Node, now time.Time, result *collector
 		result.Stats.Broken++
 		return
 	}
-	month := russianGenitiveMonth[strings.ToLower(date[2])]
-	period, err := time.ParseInLocation("2006-01", fmt.Sprintf("%s-%02d", date[3], month), c.location)
+	first := russianCalendarDate(date[1], date[2], date[3], c.location)
+	if first.IsZero() {
+		result.Stats.Broken++
+		return
+	}
+	if !first.Before(now.AddDate(0, 0, stageWindowDays)) {
+		return
+	}
+	page := c.listingSource
+	page.path = path
+	body, err := page.load(ctx, &result.Stats)
 	if err != nil {
+		return
+	}
+	last := unionLastDay(body, first)
+	if last.IsZero() {
 		result.Stats.Broken++
 		return
 	}
 	clocks := strings.Split(date[4], ",")
+	if last.After(first) {
+		if last.AddDate(0, 0, 1).After(now) {
+			c.readSeries(ctx, unionSeries{title, path, first, last, clocks, details}, now, result, updates)
+		}
+		return
+	}
 	for _, slot := range clocks {
 		clock, until, rangeFound := strings.Cut(strings.TrimSpace(slot), "-")
-		start := localCalendarStart(period, date[1], date[2], strings.TrimSpace(clock))
+		start := localCalendarStart(first, date[1], date[2], strings.TrimSpace(clock))
 		if !inStageWindow(start, now, &result.Stats) {
 			continue
 		}
 		event := c.makeEvent(title, path, start, len(clocks), details)
 		if rangeFound {
-			end := localCalendarStart(period, date[1], date[2], strings.TrimSpace(until))
+			end := localCalendarStart(first, date[1], date[2], strings.TrimSpace(until))
 			if !end.After(start) {
 				result.Stats.Broken++
 				continue

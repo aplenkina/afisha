@@ -22,7 +22,6 @@ var (
 	therapyPostID    = regexp.MustCompile(`^post-([1-9][0-9]{0,17})$`)
 	therapyTitleDate = regexp.MustCompile(`(?i)\s*\(Минск,\s*([0-9]{1,2})\s+([а-яё]+)\s+(20[0-9]{2})(?:\s*г\.?)?\)$`)
 	therapyPrimePath = regexp.MustCompile(`^/[0-9]{6}\.html$`)
-	therapyBezPath   = regexp.MustCompile(`^/[a-z0-9-]+-([1-9][0-9]{0,17})/$`)
 )
 
 type MusicTherapy struct {
@@ -225,7 +224,7 @@ func therapyTickets(root *html.Node) (string, string) {
 		}
 		link, err := url.Parse(raw)
 		if err == nil && link.Scheme == "https" && link.User == nil && link.Host == "bezkassira.by" {
-			if match := therapyBezPath.FindStringSubmatch(link.Path); len(match) == 2 {
+			if match := bezKassiraEventPath.FindStringSubmatch(link.Path); len(match) == 2 {
 				if activity != "" && activity != match[1] {
 					conflictingActivity = true
 				}
